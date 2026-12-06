@@ -179,6 +179,11 @@ public:
     void SetXGuideAlgorithm(int guideAlgorithm);
     void SetYGuideAlgorithm(int guideAlgorithm);
 
+    // After an axis's algorithm or one of its parameters changed: the algorithm as the guiding
+    // header prints it, to the guide log (while guiding) and as a GuideParamChange event, so a
+    // log replay can follow the change (#323). Takes the algorithm guard: call it without holding it.
+    void NotifyGuideAlgorithmChange(GuideAxis axis);
+
     virtual GUIDE_ALGORITHM DefaultXGuideAlgorithm() const = 0;
     virtual GUIDE_ALGORITHM DefaultYGuideAlgorithm() const = 0;
 

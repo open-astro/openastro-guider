@@ -1290,6 +1290,13 @@ bool GuidingAssistant::ApiApply(const std::vector<wxString>& which, std::vector<
             break;
         }
 
+        // the algorithm an axis is left with, for the guide log (#323); a refused setter changed nothing,
+        // except a Dec switch to Lowpass2 that could not then be configured
+        if (item == ApplyItem::MinMoveRa && ok)
+            pMount->NotifyGuideAlgorithmChange(GUIDE_X);
+        else if (item == ApplyItem::DecAlgorithm || (item == ApplyItem::MinMoveDec && ok))
+            pMount->NotifyGuideAlgorithmChange(GUIDE_Y);
+
         if (!ok)
         {
             pConfig->Flush();

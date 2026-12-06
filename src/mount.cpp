@@ -279,6 +279,31 @@ void Mount::SetYGuideAlgorithm(int guideAlgorithm)
     }
 }
 
+void Mount::NotifyGuideAlgorithmChange(GuideAxis axis)
+{
+    wxString value;
+    {
+        // a move can be computing on the worker (#142 T2b)
+        AlgorithmSlot::Hold held = LockAlgorithms();
+        const GuideAlgorithm *algo = axis == GUIDE_X ? m_pXGuideAlgorithm : m_pYGuideAlgorithm;
+        if (!algo)
+            return;
+        // what GetSettingsSummary() prints after "X guide algorithm = " in the guiding header
+        value = GuideAlgorithmName(GetGuideAlgorithm(algo)) + ", " + algo->GetSettingsSummary();
+    }
+    // one line: a summary on several lines (Predictive PEC) is joined with commas
+    value.Replace("\t", "");
+    value.Trim();
+    value.Replace("\n", ", ");
+    if (value.EndsWith(","))
+        value.RemoveLast();
+
+    wxString name = wxString(IsStepGuider() ? "AO " : "") + (axis == GUIDE_X ? "X" : "Y") + " guide algorithm";
+    Debug.Write(wxString::Format("%s = %s\n", name, value));
+    if (pFrame)
+        pFrame->NotifyGuidingParam(name, value);
+}
+
 static void NotifyGuidingEnabled(GuideAlgorithm *xAlgo, GuideAlgorithm *yAlgo, bool enabled)
 {
     if (enabled)

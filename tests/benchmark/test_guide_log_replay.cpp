@@ -12,9 +12,12 @@
 // the wx-free kernels to what production computed on the rig, and the replay's reading of the log
 // (where the dither reset falls, the recenter, the frame in flight at a switch).
 //
-// The log does not record a parameter set over JSON-RPC (set_algo_param) while guiding, so a
-// session with such a change cannot be reproduced past it; other RC51 nights have them (see
-// design/RC51_CHECKLIST.md). DetunedParametersAreCaught shows such a change is caught.
+// Until #323 the log did not record an algorithm or parameter set over JSON-RPC (set_algo,
+// set_algo_param) while guiding, so a session with such a change could not be reproduced past it;
+// other RC51 nights have them (see design/RC51_CHECKLIST.md). DetunedParametersAreCaught shows such
+// a change is caught. Now the guider logs the axis's algorithm after each change
+// (Mount::NotifyGuideAlgorithmChange) and the replay follows it: the tests below splice such lines
+// into the fixture's last session.
 
 #include "guide_log_replay.h"
 
@@ -22,6 +25,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -45,6 +49,46 @@ std::vector<guide_log::Session> Sessions()
 bool SameBits(double a, double b)
 {
     return std::memcmp(&a, &b, sizeof a) == 0;
+}
+
+guide_log::Event Change(bool ra, const guide_log::Algorithm& to)
+{
+    guide_log::Event e;
+    e.kind = guide_log::Event::AlgorithmChange;
+    e.raAxis = ra;
+    e.algorithm = to;
+    return e;
+}
+
+// The index in s.events of a frame row in the second half of the session with an RA guide distance
+// well over minMove, the event after it a frame row too: Hysteresis's aggression changes its answer
+size_t MidSessionRow(const guide_log::Session& s)
+{
+    for (size_t i = s.events.size() / 2; i + 1 < s.events.size(); i++)
+    {
+        const guide_log::Event& e = s.events[i];
+        if (e.kind == guide_log::Event::FrameRow && !e.frame.dropped && std::fabs(e.frame.raGuide) > 0.3 &&
+            s.events[i + 1].kind == guide_log::Event::FrameRow && !s.events[i + 1].frame.dropped)
+            return i;
+    }
+    ADD_FAILURE() << "no mid-session row";
+    return 0;
+}
+
+void ExpectReproduced(const SessionReport& r)
+{
+    for (const AxisReproduction *a : { &r.ra, &r.dec })
+    {
+        SCOPED_TRACE(a->algorithm);
+        for (const Mismatch& m : a->mismatches)
+            ADD_FAILURE() << "line " << m.line << " frame " << m.frame << " " << m.axis << ": input " << m.input << " logged "
+                          << m.logged << " replayed " << m.replayed;
+        EXPECT_EQ(a->distanceMatches + a->thresholdAmbiguous, a->steps);
+        EXPECT_EQ(a->durationMatches, a->durationsChecked);
+    }
+    EXPECT_LT(r.selfReplayMaxError, 1e-6);
+    EXPECT_NEAR(r.selfReplay.ra, r.logged.ra, 1e-6);
+    EXPECT_NEAR(r.selfReplay.dec, r.logged.dec, 1e-6);
 }
 
 } // namespace
@@ -213,4 +257,151 @@ TEST(GuideLogReplay, PredictionsAreFiniteAndGuidingHelped)
             EXPECT_GT(r.uncorrected.dec, 3. * r.logged.dec);
         }
     }
+}
+
+TEST(GuideLogReplay, ReadsAlgorithmChanges)
+{
+    // the lines Mount::NotifyGuideAlgorithmChange writes through GuidingLog::SetGuidingParam (#323)
+    std::istringstream log(
+        "Guiding Begins at 2026-12-06 22:00:00\n"
+        "X guide algorithm = Hysteresis, Hysteresis = 0.100, Aggression = 0.900, Minimum move = 0.080\n"
+        "Y guide algorithm = Resist Switch, Minimum move = 0.080 Aggression = 75% FastSwitch = enabled\n"
+        "Frame,Time,mount,dx,dy,RARawDistance,DECRawDistance,RAGuideDistance,DECGuideDistance,RADuration,RADirection,"
+        "DECDuration,DECDirection,XStep,YStep,StarMass,SNR,ErrorCode\n"
+        "1,1.000,\"Mount\",0.100,0.200,0.100,0.200,0.090,0.150,75,W,141,S,,,1234,25.00,0\n"
+        "INFO: Guiding parameter change, X guide algorithm = Hysteresis, Hysteresis = 0.100, Aggression = 0.700, "
+        "Minimum move = 0.150\n"
+        "INFO: Guiding parameter change, AO X guide algorithm = Hysteresis, Hysteresis = 0.300, Aggression = 0.500, "
+        "Minimum move = 0.300\n"
+        "INFO: Guiding parameter change, Y guide algorithm = Lowpass2, Aggressiveness = 80.000, Minimum move = 0.200\n"
+        "INFO: Guiding parameter change, Y guide algorithm = Resist Switch, Minimum move = 0.120 Aggression = 60% "
+        "FastSwitch = disabled\n"
+        "INFO: Guiding parameter change, X guide algorithm = Predictive PEC, Control gain = 0.600, Prediction gain = "
+        "0.500, Minimum move = 0.200, Hyperparameters, Length scale long range SE kernel = 700.000\n"
+        "2,2.000,\"Mount\",0.100,0.200,0.100,0.200,0.090,0.150,75,W,141,S,,,1234,25.00,0\n"
+        "Guiding Ends at 2026-12-06 22:00:03\n");
+    std::vector<guide_log::Session> sessions;
+    std::string error;
+    ASSERT_TRUE(guide_log::Parse(log, &sessions, &error)) << error;
+    ASSERT_EQ(sessions.size(), 1u);
+    std::vector<guide_log::Event> changes;
+    for (const guide_log::Event& e : sessions[0].events)
+        if (e.kind == guide_log::Event::AlgorithmChange)
+            changes.push_back(e);
+    ASSERT_EQ(changes.size(), 4u); // the AO's is not the mount's
+    EXPECT_TRUE(changes[0].raAxis);
+    EXPECT_EQ(changes[0].algorithm.name, "Hysteresis");
+    EXPECT_DOUBLE_EQ(changes[0].algorithm.hysteresis, 0.1);
+    EXPECT_DOUBLE_EQ(changes[0].algorithm.aggression, 0.7);
+    EXPECT_DOUBLE_EQ(changes[0].algorithm.minMove, 0.15);
+    EXPECT_FALSE(changes[1].raAxis);
+    EXPECT_EQ(changes[1].algorithm.name, "Lowpass2");
+    EXPECT_DOUBLE_EQ(changes[1].algorithm.aggressiveness, 80.);
+    EXPECT_DOUBLE_EQ(changes[1].algorithm.minMove, 0.2);
+    EXPECT_FALSE(changes[2].raAxis);
+    EXPECT_EQ(changes[2].algorithm.name, "Resist Switch");
+    EXPECT_DOUBLE_EQ(changes[2].algorithm.aggression, 0.6);
+    EXPECT_DOUBLE_EQ(changes[2].algorithm.minMove, 0.12);
+    EXPECT_FALSE(changes[2].algorithm.fastSwitch);
+    EXPECT_TRUE(changes[3].raAxis);
+    EXPECT_EQ(changes[3].algorithm.name, "Predictive PEC");
+    EXPECT_FALSE(MakeAlgorithm(changes[3].algorithm)); // not in the kernel set
+    EXPECT_EQ(sessions[0].FrameCount(), 2);
+}
+
+TEST(GuideLogReplay, ChangeBeforeTheFirstFrameIsFollowed)
+{
+    // a header with the parameters the night did not use (as DetunedParametersAreCaught), then a
+    // change to the ones it did before the first frame: everything is reproduced again
+    guide_log::Session s = Sessions()[4];
+    guide_log::Algorithm x = s.x;
+    guide_log::Algorithm y = s.y;
+    s.x.aggression = 0.7;
+    s.y.minMove = 0.15;
+    s.events.insert(s.events.begin(), { Change(true, x), Change(false, y) });
+    SessionReport r = ReplaySession(s);
+    ExpectReproduced(r);
+    EXPECT_EQ(r.ra.algorithmChanges, 1);
+    EXPECT_EQ(r.dec.algorithmChanges, 1);
+    EXPECT_EQ(r.ra.beforeChange, 0);
+    EXPECT_GT(r.ra.steps, 500);
+    EXPECT_NE(Markdown("spliced", { r }).find("then 1 change while guiding"), std::string::npos);
+    ASSERT_FALSE(r.raPredictions.empty());
+    EXPECT_NE(r.raPredictions[0].algorithm.find("as logged (with its 1 change)"), std::string::npos);
+    EXPECT_NEAR(r.raPredictions[0].rms, r.logged.ra, 0.05 * r.logged.ra + 1e-9);
+}
+
+TEST(GuideLogReplay, MidSessionChangeIsFollowed)
+{
+    // the detuned header again, set right only in the middle of the session: the frames before the
+    // change are not reproduced, every frame after it is
+    guide_log::Session s = Sessions()[4];
+    guide_log::Algorithm x = s.x;
+    s.x.aggression = 0.7;
+    size_t at = MidSessionRow(s);
+    int changeLine = s.events[at].line;
+    s.events.insert(s.events.begin() + at, Change(true, x));
+    Options opt;
+    opt.maxMismatchesKept = 100000;
+    SessionReport r = ReplaySession(s, opt);
+    EXPECT_EQ(r.ra.algorithmChanges, 1);
+    int before = 0;
+    for (const Mismatch& m : r.ra.mismatches)
+    {
+        EXPECT_LT(m.line, changeLine) << "frame " << m.frame << " after the change";
+        before += m.line < changeLine;
+    }
+    EXPECT_GT(before, 20);
+}
+
+TEST(GuideLogReplay, FrameInFlightAtAChangeMayGoOutBeforeIt)
+{
+    // set_algo_param lands while the worker computes a frame, whose row the log has after the
+    // change; set back before the next frame. The frame went out with the parameters before the
+    // change, which the replay accepts for that frame only, and the instance kept its state
+    guide_log::Session s = Sessions()[4];
+    guide_log::Algorithm x = s.x;
+    guide_log::Algorithm detuned = x;
+    detuned.aggression = 0.7;
+    size_t at = MidSessionRow(s);
+    s.events.insert(s.events.begin() + at + 1, Change(true, x));
+    s.events.insert(s.events.begin() + at, Change(true, detuned));
+    SessionReport r = ReplaySession(s);
+    ExpectReproduced(r);
+    EXPECT_EQ(r.ra.algorithmChanges, 2);
+    EXPECT_EQ(r.ra.beforeChange, 1);
+
+    // a frame the change did reach is not let through: detuned for two frames, the second is caught
+    // (Hysteresis carries the wrong answer into the frame after it too)
+    guide_log::Session t = Sessions()[4];
+    at = MidSessionRow(t);
+    ASSERT_EQ(t.events[at + 2].kind, guide_log::Event::FrameRow);
+    int second = t.events[at + 1].frame.frame;
+    t.events.insert(t.events.begin() + at + 2, Change(true, x));
+    t.events.insert(t.events.begin() + at, Change(true, detuned));
+    SessionReport r2 = ReplaySession(t);
+    EXPECT_EQ(r2.ra.beforeChange, 1);
+    ASSERT_FALSE(r2.ra.mismatches.empty());
+    EXPECT_EQ(r2.ra.mismatches.front().frame, second);
+    EXPECT_LE(r2.ra.mismatches.size(), 2u);
+}
+
+TEST(GuideLogReplay, AlgorithmTheKernelsDoNotHaveIsSkipped)
+{
+    // set_algo to ZFilter for the rest of the session: its frames are not checked, not mismatched,
+    // and the self-replay follows the log through them
+    guide_log::Session s = Sessions()[4];
+    SessionReport whole = ReplaySession(s);
+    guide_log::Algorithm z;
+    z.name = "ZFilter";
+    z.minMove = 0.1;
+    size_t at = MidSessionRow(s);
+    s.events.insert(s.events.begin() + at, Change(true, z));
+    SessionReport r = ReplaySession(s);
+    ExpectReproduced(r);
+    EXPECT_TRUE(r.ra.supported);
+    EXPECT_GT(r.ra.unsupportedSteps, 50);
+    EXPECT_EQ(r.ra.steps + r.ra.unsupportedSteps, whole.ra.steps);
+    EXPECT_EQ(r.dec.steps, whole.dec.steps);
+    EXPECT_NE(Markdown("spliced", { r }).find("not replayable"), std::string::npos);
 }

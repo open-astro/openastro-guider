@@ -4,8 +4,9 @@
 // algorithms and their parameters as GetSettingsSummary() prints them, the pulse limits and the Dec
 // guide mode, the pixel scale and the exposure), then the frame rows GuidingLog::GuideStep writes and
 // the INFO lines that change what the guide algorithms do: a dither (Mount::NotifyGuidingDithered
-// resets them) and guiding enabled or disabled (GuidingEnabled resets them). Calibration sections are
-// skipped. Numbers keep the log's precision: %.3f for the offsets and distances, %.3f px/s for the
+// resets them), guiding enabled or disabled (GuidingEnabled resets them), and an algorithm or its
+// parameters changed while guiding (Mount::NotifyGuideAlgorithmChange, #323). Calibration sections
+// are skipped. Numbers keep the log's precision: %.3f for the offsets and distances, %.3f px/s for the
 // rates, %.1f deg for the angles.
 
 #ifndef GUIDE_LOG_H_INCLUDED
@@ -59,10 +60,14 @@ struct Event
         GuidingDisabled, // MountGuidingEnabled = false: no pulses until enabled
         SettleBegin, // INFO: SETTLING STATE CHANGE, Settling started
         SettleEnd, // Settling complete or failed
+        AlgorithmChange, // "X guide algorithm = ..." / "Y guide algorithm = ...": set_algo, set_algo_param or a
+                         // Guiding Assistant apply while guiding (#323)
     };
     Kind kind = FrameRow;
     Frame frame; // FrameRow only
     double ditherRa = 0., ditherDec = 0.; // Dither only: the lock's move, px in mount axes
+    bool raAxis = true; // AlgorithmChange only: X (RA) or Y (Dec)
+    Algorithm algorithm; // AlgorithmChange only: the axis's algorithm after the change
     int line = 0;
 };
 
