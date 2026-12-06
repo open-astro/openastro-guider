@@ -16,10 +16,11 @@ Rules for every step:
 
 - **Every new target recalibrates.** Ara's `guide` for a new target sends `"recalibrate": true`.
   Do not skip a calibration to save time, after a flip included.
-- **No live parameter changes during a measured run.** `set_algo_param` and `set_algo` while
-  guiding are not written to the guide log (see "Replaying the night" below), so a run with one
-  cannot be replayed past it. Change parameters, then stop and start guiding, so the next
-  "Guiding Begins" header records them.
+- **No live parameter changes during a measured run.** A change made while guiding is in the
+  guide log (#323) and the replay follows it, but a measured run compares one setting against the
+  baseline. Change parameters, then stop and start guiding, so the next "Guiding Begins" header
+  records them. On a build before #323, `set_algo_param` and `set_algo` while guiding are not
+  logged at all, so a run with one cannot be replayed past it.
 - Keep the guide log and the debug log of every run (`/var/lib/openastro-guider/PHD2/`), and note
   the deployed version (`get_version`), AlpacaBridge's version and the seeing in the run record.
 
@@ -164,11 +165,13 @@ duration; it ranks algorithms on the night's sky rather than promising an RMS.
 
 On the four RC51 guide logs with guiding (2026-10-04, 11-08, 11-18, 11-22), every pulse and
 every guide distance is reproduced, except in sessions where a parameter was changed over
-JSON-RPC while guiding: the log does not record `set_algo_param` (the GUI's parameter-change
-lines went with the GUI), so the replay runs with the header's value after the change. A session
-that does not reproduce is either such a change or a real difference between the kernels and
-what ran on the rig; check the debug log's `GuideAlgorithm...Result()` lines for the frame the
-replay names.
+JSON-RPC while guiding: those builds did not log `set_algo_param` (the GUI's parameter-change
+lines went with the GUI), so the replay runs with the header's value after the change. Since
+#323 the guider logs each change (`INFO: Guiding parameter change, X guide algorithm = ...`) and
+the replay follows it; frames guided by ZFilter or Predictive PEC, which the kernels do not
+have, are reported as not replayable. A session that does not reproduce is either a change an
+older build did not log or a real difference between the kernels and what ran on the rig; check
+the debug log's `GuideAlgorithm...Result()` lines for the frame the replay names.
 
 ## Run record
 

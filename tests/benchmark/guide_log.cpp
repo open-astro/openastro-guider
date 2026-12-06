@@ -249,6 +249,15 @@ bool Parse(std::istream& in, std::vector<Session> *sessions, std::string *error)
             ev.kind = Event::GuidingEnabled;
         else if (StartsWith(line, "INFO: Guiding parameter change, MountGuidingEnabled = false"))
             ev.kind = Event::GuidingDisabled;
+        else if (StartsWith(line, "INFO: Guiding parameter change, X guide algorithm = ") ||
+                 StartsWith(line, "INFO: Guiding parameter change, Y guide algorithm = "))
+        {
+            // the axis's algorithm as the header prints it (an AO's is "AO X guide algorithm" and is
+            // not read: the replay skips AO sessions)
+            ev.kind = Event::AlgorithmChange;
+            ev.raAxis = line[32] == 'X';
+            ev.algorithm = ParseAlgorithm(line);
+        }
         else if (StartsWith(line, "INFO: SETTLING STATE CHANGE, Settling started"))
             ev.kind = Event::SettleBegin;
         else if (StartsWith(line, "INFO: SETTLING STATE CHANGE, Settling"))

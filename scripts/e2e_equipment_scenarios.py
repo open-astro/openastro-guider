@@ -2091,6 +2091,30 @@ def mutate_axis(cli, axis, algo, i, done):
         done.add(f"{algo}.{name}")
 
 
+ALGO_CHANGE_NAMES = {"ra": "X guide algorithm", "dec": "Y guide algorithm"}
+
+
+def check_algo_change_logged(lane, mark, axis, label):
+    """#323: after set_algo, set_algo_param or a GA apply while guiding, the axis's algorithm as the guiding header
+    prints it, in a GuideParamChange event and in the guide log, so a log replay can follow the change. The last one
+    since mark names the algorithm get_algo reads and the minMove get_algo_param reads."""
+    cli, name = lane.cli, ALGO_CHANGE_NAMES[axis]
+    vals = [e.get("Value") for e in cli.events_since(mark, ("GuideParamChange",)) if e.get("Name") == name]
+    expect(vals, f"{label}: no GuideParamChange {name!r}")
+    algo = cli.call("get_algo", {"axis": axis})
+    min_move = cli.call("get_algo_param", {"axis": axis, "name": "minMove"})
+    last = vals[-1]
+    expect(isinstance(last, str) and last.startswith(algo + ", ") and f"Minimum move = {min_move:.3f}" in last,
+           f"{label}: the last {name!r} is {last!r}, get_algo {algo!r}, minMove {min_move}")
+    logs = sorted(glob.glob(os.path.join(lane.daemon.home, "PHD2", "PHD2_GuideLog_*.txt")), key=os.path.getmtime)
+    expect(logs, f"{label}: no guide log in {os.path.join(lane.daemon.home, 'PHD2')}")
+    with open(logs[-1], encoding="utf-8", errors="replace") as f:
+        lines = [ln.rstrip("\r\n") for ln in f]
+    want = f"INFO: Guiding parameter change, {name} = {last}"
+    expect(want in lines, f"{label}: {want!r} not in the guide log {os.path.basename(logs[-1])}")
+    return len(vals)
+
+
 def mutate_blc(cli, i):
     pulse = 200 + 20 * (i % 3)
     expect(cli.call("set_backlash_comp", {"Enabled": i % 2 == 0, "PulseWidth": pulse, "Floor": pulse // 2,
@@ -2141,9 +2165,11 @@ def scenario_mutation_while_guiding(lane):
         expect("Predictive PEC.periodLength" in done, f"the GP's periodLength was not set: {sorted(done)}")
         cli.wait_events(cli.mark(), "GuideStep", count=3, timeout=60, abort_on=MUTATION_ENDED)
         n, gap = check_continuous(cli, mark, "set_algo/set_algo_param/set_backlash_comp while guiding")
+        logged = {axis: check_algo_change_logged(lane, mark, axis, "set_algo/set_algo_param while guiding")
+                  for axis in ("ra", "dec")}
         out.append(f"{rounds} rounds of set_algo, set_algo_param ({len(done)} algorithm parameters) and "
                    f"set_backlash_comp in {time.time() - t0:.0f} s: {n} consecutive GuideSteps, longest gap "
-                   f"{gap:.1f} s")
+                   f"{gap:.1f} s; {logged['ra']} RA and {logged['dec']} Dec algorithm changes logged")
 
         # a Guiding Assistant run, the RA algorithm and the BLC changing during it; then apply the Dec algorithm.
         # The Dec algorithm stays Resist Switch for the run: the Lowpass2 recommendation is for a Resist Switch
@@ -2164,10 +2190,12 @@ def scenario_mutation_while_guiding(lane):
         st = cli.call("guiding_assistant_stop")
         expect(st.get("state") == "done", f"guiding_assistant_stop returned {st}")
         cli.wait_events(ga_mark, "GuidingAssistantDone", timeout=30)
+        apply_mark = cli.mark()
         got = cli.call("guiding_assistant_apply", {"which": ["dec_algorithm", "min_move_dec"]})
         expect(got == {"applied": ["dec_algorithm", "min_move_dec"]}, f"guiding_assistant_apply returned {got}")
         dec = cli.call("get_algo", {"axis": "dec"})
         expect(dec == "Lowpass2", f"Dec algorithm {dec!r} after applying dec_algorithm")
+        check_algo_change_logged(lane, apply_mark, "dec", "guiding_assistant_apply dec_algorithm, min_move_dec")
         # and set_algo_param on the algorithm the apply created, then RA swaps, guiding on
         for j in range(4):
             mutate_axis(cli, "ra", RA_ALGOS[(i + j) % len(RA_ALGOS)], j, done)

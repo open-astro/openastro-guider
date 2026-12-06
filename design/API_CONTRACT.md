@@ -1416,3 +1416,23 @@ defect map`) leaves `auto_load_darks` / `auto_load_defect_map` as they were, and
 library enable leaves a loaded defect map loaded. Every disable with a camera connected still turns its flag off.
 
 ARA: no code change.
+
+## 2026-12-06 — algorithm changes in the guide log and as `GuideParamChange` (#323)
+
+After `set_algo` (to an algorithm other than the one in use), a `set_algo_param` that succeeds,
+or a `guiding_assistant_apply` of `min_move_ra`, `dec_algorithm` or `min_move_dec`, the guider
+sends a `GuideParamChange` event for the axis, as inherited PHD2's algorithm panes did:
+
+- `Name`: `X guide algorithm` (RA) or `Y guide algorithm` (Dec); `AO X guide algorithm` /
+  `AO Y guide algorithm` when the guide mount is an AO.
+- `Value` (string): the algorithm and its parameters as the guide log's `Guiding Begins` header
+  prints them, on one line, e.g. `Hysteresis, Hysteresis = 0.100, Aggression = 0.900, Minimum
+  move = 0.080`. Predictive PEC's several lines are joined with `, `.
+
+While guiding, the same goes to the guide log as `INFO: Guiding parameter change, <Name> =
+<Value>`. The method results are unchanged. A `guiding_assistant_apply` with these items also
+still sends its own per-value events (`Declination Lowpass2 MinMove` and the others), before
+this one.
+
+ARA: no code change. Ara's PHD2 client (`PHD2Guider.ProcessEvent`) has no `GuideParamChange` case,
+so the event is dropped.

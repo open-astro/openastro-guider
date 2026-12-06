@@ -5103,6 +5103,7 @@ static void set_algo_param(JObj& response, const json_value *params)
     }
     if (ok)
     {
+        pMount->NotifyGuideAlgorithmChange(a); // after the guard above is released
         response << jrpc_result(0);
     }
     else
@@ -5247,10 +5248,14 @@ static void set_algo(JObj& response, const json_value *params)
         response << jrpc_error(JSONRPC_INVALID_PARAMS, "algorithm not valid for this axis");
         return;
     }
+    GUIDE_ALGORITHM was = a == GUIDE_X ? pMount->GetXGuideAlgorithmSelection() : pMount->GetYGuideAlgorithmSelection();
     if (a == GUIDE_X)
         pMount->SetXGuideAlgorithm(alg);
     else
         pMount->SetYGuideAlgorithm(alg);
+    // the same algorithm again is no change: SetXGuideAlgorithm keeps the instance
+    if (was != alg)
+        pMount->NotifyGuideAlgorithmChange(a);
     response << jrpc_result(0);
 }
 

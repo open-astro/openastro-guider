@@ -4,7 +4,8 @@
 //
 // Reproduction, open loop. Each frame's logged mount offset (RARawDistance, DECRawDistance: what
 // Mount::MoveOffset fed the algorithms) goes through the algorithm and parameters the session
-// header names, with the resets production does (a dither, guiding enabled again). The kernel's
+// header names, with the resets production does (a dither, guiding enabled again) and the algorithm
+// changes logged while guiding (set_algo, set_algo_param, a Guiding Assistant apply). The kernel's
 // guide distance is compared with the logged RAGuideDistance / DECGuideDistance, and the pulse
 // PlanOffset and PlanAxis make of it (the header's rates, limits and Dec guide mode) with the
 // logged RADuration / DECDuration. The log prints the offsets and distances to 0.001 px and the
@@ -53,8 +54,12 @@ struct Mismatch
 
 struct AxisReproduction
 {
-    bool supported = false; // the kernel set has this algorithm (not ZFilter, Predictive PEC or None)
-    std::string algorithm;
+    bool supported = false; // the kernel set has the algorithm, at the start or after a change (not ZFilter,
+                            // Predictive PEC or None)
+    std::string algorithm; // the header's
+    int algorithmChanges = 0; // logged while guiding (set_algo, set_algo_param, a GA apply: #323)
+    int beforeChange = 0; // frames in flight at a change that went out with the algorithm before it
+    int unsupportedSteps = 0; // frames guided by an algorithm the kernels do not have, not checked
     int steps = 0; // frames whose guide distance was checked
     int distanceMatches = 0;
     int thresholdAmbiguous = 0; // within the rounding of minMove: either answer is right
