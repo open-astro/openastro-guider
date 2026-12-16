@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-16
+
 ### Added
 - `restore_calibration` JSON-RPC method (#102): puts back the last calibration saved in the profile, so a client can keep guiding after a forced recalibration fails. `guide` with `recalibrate: true` erases the mount's calibration before it calibrates, and a failed run left the mount uncalibrated with no way back over the API. A failed calibration also leaves its `guide` request waiting for it while the guider keeps looping, so the next `guide` was refused as in progress; `restore_calibration` ends that request first (its `SettleDone` has `Status` 1, `Error` "calibration failed; saved calibration restored" and `TotalFrames`/`DroppedFrames` 0, and the sticky-lock setting the calibration forced on is put back), so a client can go `CalibrationFailed` → `restore_calibration` → `guide` without `stop_capture`. The result is `true` when the calibration was restored and every mount (with an AO, the AO and the mount) is calibrated; `false` when some mount has no saved calibration, in which case nothing is changed (no partial AO restore, the waiting request is not ended), or when the restored calibration is not usable with the current Dec guide mode (an RA-only calibration with Dec guide mode Auto, North or South; `get_calibrated` reports the same). Refused (error 1) while calibrating or guiding, while the mount or AO is not connected, and while a guide or dither request is in progress that is not waiting on a calibration. The decision is in the wx-free `src/restore_calibration.cpp`, tested by `test_restore_calibration`.
 - `scripts/fake_alpaca_camera.py` can reproduce RA slews and larger star fields without hardware (#98, #99): `--slew-seconds` makes `slewtocoordinatesasync` take time and read `slewing` meanwhile, `--slew-rotates` turns the field about `--pole` with the scope's RA, and `--slew-smear` dims the stars on frames exposed during a slew; `--size`, `--stars`, `--star-seed` and `--imagebytes` give larger, denser fields, and the `/fake/shift` and `/fake/decoy` controls move the whole field or add sensor-fixed stars.
@@ -176,6 +178,322 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The e2e faults lane no longer fails, now and then, on where the fake-killed scenario's kill lands (#211). `scenario_fake_killed` stopped the fake Alpaca server at whatever moment the guider was at: a kill between two camera calls makes the next call a refused connection, which reconnects the camera (#190), and a kill while a call waits on the server (most often `startexposure` on a loaded machine) fails that call with "no response from the Alpaca server" instead, which stops guiding with no reconnect, so the scenario's checks failed whenever the kill landed the other way, and it then returned with the fake still stopped, failing the reconnect throttle and GA exit restore scenarios after it too. The lane now runs both cases on purpose, as two scenarios. Between calls: the fake holds an `imageready` and closes its listening socket meanwhile (the new `/fake/stop_listening`), so that call is answered and the next one is refused, and the scenario pins #190's sequence and the #104 reconnect when the fake is back. Mid-request (`scenario_fake_killed_mid_request`): the fake is killed while a `startexposure` waits on it (`/fake/stall` takes a `call=` that stalls only that endpoint), and the scenario pins today's behaviour, an `Alert`, guiding stopped and the camera still connected (#237 asks whether that should reconnect too), then guide settles once the fake is back. The lane starts the fake again when either fails without it. Test-only; the guider is unchanged.
 - The noise reduction a frame is filtered with is now read on the main thread (#210). `WorkerThread::HandleExpose` read `MyFrame::GetNoiseReductionMethod()` on the worker thread after each capture, while `set_noise_reduction` writes it on the main thread, with nothing ordering the two threads. `MyFrame::ScheduleExposure` now reads it when it queues the exposure and the worker applies the method that came with the request, as #182 did for the exposure delay. The difference a client can see: a `set_noise_reduction` that arrives while a frame is being exposed now takes effect from the next frame; before, the frame in flight was filtered with the new method. `get_noise_reduction` and the saved profile setting change at once, as before. Pinned by a main-lane scenario in `scripts/e2e_guide_scenarios.py`.
 - A camera binning change that is not a whole multiple of the calibration's (2 → 3, 3 → 4) is now seen as an image-scale change when guiding starts on that calibration (#252). The rescale of a calibration taken at another binning multiplied the image-scale ratio by `binning / calibration binning` in integer arithmetic, so 2 → 3 gave 1 instead of 1.5 and `HandleImageScaleChange` did not run: the calibration step and min-move stayed sized for the old binning, the guide history and the calibration were not cleared, and there was no alert. The factor is now the exact ratio, in `calibration_adjust::AdjustForBinning`; the rates were already rescaled with it. A change to a smaller binning (3 → 2, 2 → 1) gave 0 and was handled only by accident; it now gives 2/3 and 0.5, with the same result. `test_calibration_adapt` asserts 1.5 for 2 → 3 and the exact factor for the other combinations.
+
+### Commit References
+
+- `55a8f076` - Log guide algorithm changes made over JSON-RPC while guiding (#323)
+- `9a53a853` - Add the nightly algorithm matrix, RC51 guide log replay and rig checklist (#142 Tier 4)
+- `9a5f7b0f` - Let a stop give up a held PulseGuide, and time it out sooner (#294)
+- `4ca6b128` - Skip the Dec pulse after a failed RA pulse (#294)
+- `47baba8f` - Fix the dark-library API quirks the N3 pins found (#295)
+- `b3a775d7` - Fix three AO calibration quirks in the guider state machine (#285)
+- `516bc47c` - Accept --display and ignore it, as --gui is (#115 S9.2)
+- `fc465614` - Delete the GUI resources and guard src against GUI classes (#115 S9.2)
+- `35ab813a` - Record the console daemon in the docs (#115 S9.1)
+- `6999e207` - Let the GUI symbol check pass on an empty allowlist (#115 S8.2)
+- `3b0d426e` - Run the packaged guider without Xvfb (#115 S8.5)
+- `002e8f8b` - Run the e2e lanes without xvfb-run (#115 S8.4)
+- `57142099` - Link phd2 against wxBase and wxNet only (#115 S8.3)
+- `e43111fc` - Run the daemon as a wxAppConsole (#115 S8.2)
+- `f0cdaae9` - Drop the last wx GUI calls and include only wxBase headers (#115 S8.1)
+- `d3a324a9` - Pass the JPEG error to Format as a C string (#115 S7.2)
+- `d8219aef` - Destroy() the frame on shutdown, as OnClose did (#115 S6.8)
+- `26fc8142` - Update the shutdown comments for MyFrame as a wxEvtHandler (#115 S6.9)
+- `82c36824` - Delete usImage's wxImage code (#115, slice S7.3)
+- `4d7de135` - Shut down once, and drop the frame's queued events before deleting it (#115 S6.8)
+- `17093541` - Encode /api/frame.jpg without wxImage (#115, slice S7.2)
+- `7a621331` - Add a wx-free stretch and libjpeg encoder for frame.jpg (#115, slice S7.1)
+- `d949b831` - Make MyFrame a wxEvtHandler instead of a wxFrame (#115, slice S6.9)
+- `afceb6d7` - Shut down through MyFrame::Shutdown, not a close event (#115, slice S6.8)
+- `0b19a649` - Remove the worker's main-thread capture and move fallbacks (#115, slice S6.7)
+- `b428e7d3` - Remove the camera simulator and leftover dialog helpers (#115, slice S6.6)
+- `bbd8f0a4` - Remove the menus, toolbar, AUI layout and ConfirmDialog (#115, slice S6.5)
+- `5e3e5f47` - Format the shortened tooltip line (#115 S6.4)
+- `9d7351b4` - Drop the stale shift-click tooltip and state the --gui removals (#115 S6.4)
+- `6ff5f881` - Start guiding from GuideButtonClick without GUI input (#115, slice S6.4)
+- `97095a60` - Send alerts without the info bar (#115, slice S6.3)
+- `0acf67f3` - Set the exposure and gamma without toolbar widgets (#115, slice S6.2)
+- `3c9d1228` - Hold the dark library and defect map state in bools, not menu items (#115, slice S6.1)
+- `a05a8c80` - Restore Windows shows the centre pane under its new name (#115 S5.4)
+- `93ec321a` - Initialise GuiderMultiStar's profile-loaded settings before the profile loads (#115 S5.4)
+- `9eba9205` - End a guide request whose selected star is never selected (#289)
+- `696a67e6` - Put PhdController behind a ControllerHost seam and pin it (#142, slice T2f)
+- `c1b1fbc7` - Pin guiding on a stalled or slow mount (#142, slice T2g)
+- `93a84e6b` - Make the Dec guide mode atomic instead of locking its write (#280)
+- `56b61431` - Extract the exposure choice and pin set_exposure (#115, slice N5)
+- `dab09962` - Pin the dark library and defect map end to end (#115, slice N3)
+- `ed98b740` - Guard the Dec guide mode write and fix the BLC round trip (#280)
+- `649dbf42` - Ignore JSON-RPC client events queued after the client is gone (#270)
+- `7e787561` - Make Guider a plain class, not a wxWindow (#115, slice S5.4)
+- `323f3759` - Delete the guider window's painting and mouse handling (#115, slice S5.3)
+- `93768efd` - Delete the guider overlays and the slit dialog (#115, slice S5.2)
+- `17a64efb` - Delete the guider's bookmarks (#115, slice S5.1)
+- `bcd59147` - Extract the guider state machine into wx-free code (#142, slice T2c)
+- `823ead64` - Delete the AdvancedDialog and configdialog (#115, slice S4.11)
+- `d5c85132` - Delete the mount, scope and AO panes (#115, slice S4.8)
+- `2cad5257` - Delete the guide algorithm panes (#115, slice S4.7)
+- `ba31570e` - Guard the guide algorithms against changes mid-step (#142, slice T2b)
+- `de9f1127` - Delete the dark library dialog (#115, slice S4.10)
+- `541db6a0` - Delete the Advanced Settings dialog's rotator pane (#115, slice S4.9)
+- `01bc0e8d` - Delete the Advanced Settings dialog's guider panes (#115, slice S4.6)
+- `bd3a6748` - Delete the Advanced Settings dialog's Camera page (#115, slice S4.5)
+- `1e391fce` - Delete the Advanced Settings dialog's Global page (#115, slice S4.4)
+- `5b1fddeb` - Delete the Guiding Assistant window (#115, slice S4.3)
+- `d5a71d58` - Stop building the AdvancedDialog (#115, slice S4.2)
+- `80220a94` - Keep one N2 CHANGELOG entry after the merge
+- `9bd9a60c` - Keep one N2 CHANGELOG entry after the merge
+- `bdf3addb` - Keep one N2 CHANGELOG entry after the merge
+- `1802ee86` - Keep one N2 CHANGELOG entry after the merge
+- `30a14572` - Keep one N2 CHANGELOG entry after the merge
+- `6b1bdb26` - Move the headless image-scale adjustments out of AdvancedDialog (#115, slice S4.1)
+- `a2317a8e` - Keep one N2 CHANGELOG entry after the merge
+- `55dde2c7` - Keep one N2 CHANGELOG entry after the merge
+- `bed9de33` - Leave no star selected after the HTTP data port step (#115 N2)
+- `712ec8b5` - Keep the parity tests out of the anonymous namespace so cppcheck parses them (#142 T2d)
+- `78bb6e8a` - Calibrate before guiding when guide start clears the calibration (#255)
+- `a4a196f3` - Make the frame.jpg ETag new for every image (#259)
+- `6c0b9d34` - Ignore HTTP client events queued after the client is closed (#258)
+- `cbbd8691` - Time the guide and dither settle on the monotonic clock (#257)
+- `bc407c82` - Count the star after a zero-count drop once in the multi-star offset (#262)
+- `5009c6aa` - Clear DistanceChecker's forced tolerance after a recovery (#261)
+- `38e08e2a` - Move the multi-star frame rejection and refine step into wx-free code (#142)
+- `fa32e384` - Pin the HTTP data port's frame.jpg and capture routes (N2)
+- `4814604a` - Extract the settle timers and the averaged distance into wx-free trackers (#142)
+- `b600641c` - Pin the headless image-scale adjustments in the gear lane (#115 N4)
+- `46d9cf9c` - See a 2 -> 3 binning change as an image-scale change at guide start (#252)
+- `8ec5c67b` - Extract the calibration codec, AdjustForPointing and the sanity checks (#142)
+- `6b75a700` - Keep AutoFind's edge rule to valid lock positions (#142)
+- `fdf61b0e` - Pin that AutoFind keeps a star IsValidLockPosition rejects (#142)
+- `4f3d18fd` - Fail CI on new wx GUI symbols in phd2.bin (#115, slice P0)
+- `900284b7` - Give no background for an annulus of 1-9 pixels in FindStar (#142)
+- `62b01678` - Test FindStar on synthetic star frames (#142)
+- `b36d0eaf` - Keep Dec backlash compensation inert outside the Auto Dec guide mode (#142)
+- `8c0f6e84` - Guard the calibration step math against an unknown image scale (#142)
+- `2c86ab4a` - Clamp a negative elapsed time in the pulse wait (#142)
+- `a7f0d1db` - Name EquipmentManager in the create_profile refusal comment (S7)
+- `24ba811d` - Compare the gear-selection reads as a whole vector (cppcheck containerOutOfBounds)
+- `e29c97fb` - Retry a frame whose call the Alpaca server died during (#237)
+- `8c6feb45` - Pin that a call the Alpaca server died during is retried (#237)
+- `57269210` - Camera auto-reconnect waits for a frame before reporting the camera back (#243)
+- `87125a9d` - Clear leftover faults and settings in the faults lane's known start (#233)
+- `c301dadd` - Start each faults-lane scenario from a known state after a failure (#233)
+- `3b6c57a9` - List every refresh of the imaging-gear reader in the #236 notes
+- `2ac2be02` - Point the imaging-gear reader at the new server on set_alpaca_server (#236)
+- `141b16d7` - Pin that set_alpaca_server leaves the imaging-gear reader on the old server (#236)
+- `d503475a` - Let the profile manager dialog rename a profile's case too (#232)
+- `4558b11e` - Apply a case-only profile rename (#232)
+- `0e984704` - Test that rename_profile applies a case-only rename (#232)
+- `9f94b1e0` - Recognise a timed-out capture call by its curl code, not curl's text (#227)
+- `d2b91221` - Pin that a timed-out capture call is transient by its curl code (#227)
+- `d77b8735` - Refuse exactly what SetProfile refuses before creating the profile (#185)
+- `6131cde7` - Refuse the dialog-open profile switch before creating the profile too (#185)
+- `95e0a96e` - Refuse a profile switch before create_profile creates the profile (#185)
+- `e5f887a8` - Test that create_profile refuses a switch before creating (#185)
+- `58ad0203` - Read the noise reduction when the exposure is scheduled (#210)
+- `0fa22701` - Expect the noise reduction a frame was scheduled with (#210)
+- `b4047914` - Refuse new connections before stopping the fake's server, and pin the StartExposure text (#211)
+- `1b514590` - Pin the fake-killed scenario's two kills, between calls and mid-request (#211)
+- `3a5165a4` - Stop the fake if the StartExposure kill times out (#211)
+- `99aa140b` - Accept a kill during StartExposure and restart the fake after a failed fake-killed step (#211)
+- `091c4941` - Kill the fake while a startexposure waits in the fake-killed scenario (#211)
+- `3f5a684d` - Time the GA sampling and backlash measurement on the monotonic clock (#235)
+- `a49f91fa` - Time the PA session lease and the guider's short timers on the monotonic clock (#231)
+- `65d813df` - Test the GA sampling and backlash measurement timers on the monotonic clock (#235)
+- `eb4c2589` - Pin the set_pa_session lease to the monotonic clock (#231)
+- `c60010ad` - Keep one test_guide_move_plan row in tests/README.md (#213)
+- `407ea958` - Keep one API contract section for #213
+- `25db746c` - Require the failed-moves stop on exactly the 10th failure (#213)
+- `a01b3620` - Do not count a refused guide move as a failed one (#213)
+- `71fec9d4` - Test that guide output off is not a run of failed guide moves (#213)
+- `0ea09b93` - Stop guiding after 10 failed guide moves in a row (#213)
+- `21e4a089` - Test that guiding stops after 10 failed guide moves in a row (#213)
+- `a742ce70` - Bring the CHANGELOG's vptr lines up to date (#209)
+- `c3cdec74` - Hold the event server's accepted sockets as wxSocketBase (#209)
+- `d598bdca` - Check vptr in the CI ASan build of the e2e daemon (#209)
+- `155039d1` - Say a camera reconnect on an outage covers an unreachable host too (#190)
+- `a105742d` - Say an AO calibration's pierSide is always null (#189)
+- `658f0157` - Reconnect the camera when the Alpaca server refuses a capture call (#190)
+- `8f1924bd` - Report an unknown calibration Dec as null and add pierSide to get_calibration_data (#189)
+- `8486f118` - Test that a refused Alpaca connection reconnects the camera (#190)
+- `04efcaa0` - Test that get_calibration_data reports an unknown Dec as null and has pierSide (#189)
+- `b7fbf4f1` - Read the PulseGuide-failed alert's throttle on AlertClockS (#212)
+- `7a53aeb9` - Say what clock the limit alert reads without leaning on #188 (#212)
+- `e4bbf30b` - Time the limit-reached alert on the monotonic clock (#212)
+- `cfde7da7` - Pin the limit-reached alert to the monotonic clock (#212)
+- `8c9b7e8f` - Note the trade-off of refreshing the secondary stars after a GA run (#187)
+- `9cd6cd90` - Keep guiding on the same star when multi-star is turned back on (#187)
+- `51cca3d3` - Test that a GA stop keeps guiding on the same star with multi-star on (#187)
+- `a0e661a6` - Time the star-found and camera reconnect timers on the monotonic clock (#226)
+- `7157e894` - Pin the star-found and camera reconnect timers to the monotonic clock (#226)
+- `e50681b8` - Say the old t rounded to 2.8-hour steps, not one time per session (#133)
+- `84e90a04` - Report full times and pulse directions in get_guide_history (#133)
+- `adce9f0d` - Read multistar_enabled with the guider's default in get_profile_setup (#191)
+- `215407c6` - Test that every multi-star read uses the guider's default (#191)
+- `73a20769` - Check get_guide_history against the GuideStep events in e2e (#133)
+- `d1a2edec` - ci: skip the arm64 build and e2e on a merge group
+- `2adb01c5` - Name EquipmentManager where the contract still said GearDialog (#115 step 3, S9)
+- `36420c3f` - Record step 3 of #115 in the API contract and the decisions log (#115 step 3, S9)
+- `8e3705d2` - Delete AlpacaConfig and the drivers' setup dialogs (#115 step 3, S8)
+- `3c4b366e` - Correct the Alpaca camera Connect comment after the GearDialog deletion
+- `4f2d66e9` - ci: merge gate trusts only a real bot, refuses a review-workflow edit, retries gh
+- `9dc74937` - Delete GearDialog (#115 step 3, S7)
+- `ae69c845` - ci: say that merge-gate.sh has no test in this repo yet
+- `b635eb87` - Pin guide's connect-first, the set_alpaca_server carry and shutdown during a #104 probe (#115 step 3, S7)
+- `4b2b4172` - ci: report the required checks on merge_group so a merge queue can run
+- `83103e26` - Say the pulse-failed alert throttle is timed to the whole second (#188)
+- `88be4f4e` - Raise the PulseGuide-failed alert at most once every 30 s (#188)
+- `d4b09415` - Pin the PulseGuide-failed alert to one every 30 s (#188)
+- `ab82947e` - Fix the verb agreement in the Chosen comment
+- `f928e363` - Document one LoopingExposuresStopped in the capture-failure event order (#186)
+- `e6b4b0d1` - Send LoopingExposuresStopped once when a failed frame stops capture (#186)
+- `2110e4e2` - Expect one LoopingExposuresStopped when a failed frame stops capture (#186)
+- `57010f61` - Move the #104 retry, guide's connect-first and the #105 glue into EquipmentManager (#115 step 3, S6)
+- `0dfda868` - Move connect, disconnect and the end of a gear request into EquipmentManager (#115 step 3, S5)
+- `d0878a73` - Give FrameState's fields a default (#182)
+- `3656ad18` - Keep an RA pulse error when the Dec pulse goes through (#181)
+- `75c672d7` - Decide the variable exposure delay when the exposure is scheduled (#182)
+- `82f2a903` - Test that MoveOffset keeps an RA pulse error the Dec pulse follows (#181)
+- `a2894cdb` - Pin the variable exposure delay a frame gets (#182)
+- `16a5a65f` - Set pFrame at the top of MyFrame's constructor (#168)
+- `87beacda` - Let EquipmentManager own the devices and their selection (#115 step 3, S4)
+- `5415924f` - Drop the UBSan suppressions for the null pFrame calls (#168)
+- `a1c7fae9` - Name GearSession::End in the connect-request test comments (#115 step 3, S3)
+- `84fd41ee` - Sequence the gear requests with a wx-free GearSession (#115 step 3, S3)
+- `0ece8d05` - Set TCP_NODELAY on the event server's client sockets (#175)
+- `e33a964f` - Test that a setter is answered about as fast as a getter (#175)
+- `e81bd7d4` - Read the stored exposure in get_exposure while disconnected (#176)
+- `f6abe507` - Test that get_exposure reads the exposure while disconnected (#176)
+- `4da93039` - Resolve the saved gear choices with wx-free helpers (#115 step 3, S2)
+- `c1a42a11` - Pin the stale and case-changed gear selections in the gear lane (#115)
+- `8613d91e` - Quote the applied names in guiding_assistant_apply's result (#184)
+- `7ae3e62d` - Require guiding_assistant_apply to answer with valid JSON (#184)
+- `fb3dec58` - Unhook the never-shown Connect Equipment dialog (#115 step 3, S1)
+- `bbfa9b8e` - Say that the Advanced Settings dialog cuts a fractional delay (#174)
+- `3c528cb3` - Put back the space the #174 test commit took out of the smoke script
+- `b09ad6b8` - Keep fractional seconds in the variable delay (#174)
+- `d8218978` - Test that the variable delay keeps fractional seconds (#174)
+- `fc0ca265` - Decide a recenter frame's exposure delay when its step is sent (#165)
+- `2a1bbde2` - Try a failed recenter step again before ending the recenter (#165)
+- `d0843246` - Pin a dither recenter that tries a failed step again (#165)
+- `67e75267` - Count only what the mount moved in a dither's fast recenter (#165)
+- `c9496d8d` - Pin what a dither's fast-recenter step moved (#165)
+- `b3ee9fff` - Give the equipment lanes' local times right in the e2e step comment (#142)
+- `b6af9d88` - Make the equipment lanes assert the sequences they claim to pin (#142)
+- `b726461b` - Pin the daemon's equipment and fault behaviour in the e2e run (#142)
+- `38df0b51` - Let the fake Alpaca camera hold an exposure that never completes (#142)
+- `0600a3f1` - Throttle the limit-reached alert per axis, restarted only by an alert (#164)
+- `3b15c982` - Pin the limit-reached alert throttle per axis and past the grace period (#164)
+- `4d366d36` - Make the atomic-write reader test overlap its writes (#142)
+- `17be53c1` - Give random dither its own generator, seeded at startup (#173)
+- `6a7bfda2` - Test that a random dither does not repeat across daemon starts (#173)
+- `b53693e9` - Keep SIGTERM ending the e2e run after a lane's teardown (#142)
+- `3eb8922b` - Make the physics lane's clouds, dither and lanes check what they claim (#142)
+- `aa61f96f` - Check calibration, dither and clouds against the fake's truth in CI (#142)
+- `6f4a223e` - Give the fake Alpaca server mount and sky physics (#142)
+- `aee39521` - Write a migrated legacy config the power-cut-safe way too (#142)
+- `93b184a2` - Say what happens when the config write after a request fails (#142)
+- `465dafff` - Empty the config in memory for -l and -R, not on disk (#142)
+- `fe972bd4` - Check that -l and -R never delete the config file (#142)
+- `8bf595d4` - Flush the config after every JSON-RPC request (#142)
+- `7ed8f6dc` - Write the config file so a power cut leaves it whole (#142)
+- `efa9f9e7` - Clear each gear global as GearDialog deletes its device (#142)
+- `e30c08f0` - Check that settings survive SIGTERM and SIGKILL (#142)
+- `d8066053` - Give the daemon e2e run time for ASan on the CI runner (#142)
+- `21d63b5a` - Pin mmap ASLR entropy before the daemon e2e run (#142)
+- `b18a3ec7` - Say which sanitizer checks the daemon e2e job leaves out (#142)
+- `2d0f946a` - Count the e2e calibration legs by the event's dir field (#142)
+- `a30dc99d` - End the e2e run when its whole-run timeout fires inside a step (#142)
+- `05d0174e` - Run the daemon end to end in CI under ASan and UBSan (#142)
+- `01479923` - Make the RPC smoke script match the API-only daemon (#155)
+- `ce12cd3c` - Raise the limit-reached alert on the 5th clamped step (#153)
+- `f4529d5a` - Add failing tests for the limit alert on the 5th clamp (#153)
+- `6c810f1c` - Say what a wrong Dec reading costs backlash clearing, and pin it (#156)
+- `759c9ecb` - Base the backlash-clearing step on the Dec rate for a known Dec (#156)
+- `6af4c3d2` - Add failing tests for the backlash-clearing step at high Dec (#156)
+- `0f84c283` - Say the RMS baseline was measured at -O0 and -O3, not tested there (#142)
+- `394b07c6` - Say which move keeps the RA rate in the #157 contract note
+- `4cc26daa` - Pass the RMS baseline scenario by const reference (#142)
+- `5cef35de` - Alert on a high-Dec calibration only when the Dec really moved (#157)
+- `b8654206` - Add an RMS baseline loop for the default guiding chain (#142)
+- `244adb59` - Add failing tests for the Dec comp alert on Dec jitter (#157)
+- `66669dcd` - Extract the Hysteresis and ResistSwitch math into a wx-free kernel (#142)
+- `b3bb52b6` - Characterize the Hysteresis and ResistSwitch guide algorithms (#142)
+- `a2d5fff8` - Cap every offset-sized guide pulse at 25 s (#152)
+- `a65d5f19` - Add failing tests for an absolute pulse ceiling (#152)
+- `f4653c35` - Keep HighDec.UnknownDecIsLegacy noiseless away from Dec 0 (#154)
+- `e0e69f82` - Clamp the South nudge's cosine before its acos (#154)
+- `f9576b4f` - Add failing tests for a nudge cosine rounded past -1 (#154)
+- `1fe3f374` - Fail a Dec-skipping calibration when the mode then needs Dec (#148)
+- `2816fd23` - Add failing tests for a Dec mode switched from None mid-calibration (#148)
+- `06a33806` - Cap the scaled RA calibration pulse below the HTTP timeout (#141)
+- `ed16b671` - Size the RA calibration step for the declination (#141)
+- `0e431d16` - Add failing high-Dec calibration tests (#141)
+- `41e80691` - Extract the calibration state machine into CalibrationRun (#142)
+- `e0663076` - Extract guide pulse planning into guide_move_plan; test guide sign (#142)
+- `5d806ce2` - Fix closed-loop calibration review findings (#142)
+- `46ed7a25` - Characterize Scope calibration closed loop against a frozen twin (#142)
+- `59d073f2` - Reselect a find_star star too close to the edge for a recalibration (#140)
+- `fb89a835` - Keep the calibration edge margin on a forced recalibration (#140)
+- `dbc56d23` - Keep a camera change pending until the mount is cleared for it (#139)
+- `09537fac` - Act on a pixel-scale change once per gear request (#139)
+- `a18dd41f` - Keep the saved GP periodic length scale on periodLength (#138)
+- `9155f57e` - Keep the other GP hyperparameters on periodLength (#138)
+- `a14e5750` - Refuse set_algo_param without a numeric value (#138)
+- `b2663b32` - Correct #137 notes; pin clear_calibration over RPC (#137)
+- `b028cabb` - Build the .deb as Release, guarding asserts RPC can reach (#137)
+- `cf47a1c7` - Refuse clear_calibration while calibrating (#137)
+- `81d67216` - Give the retry table one loop for both flags (#136)
+- `b5e82f62` - Test the #136 phase and settle rules; fix the 1031 docs (#136)
+- `63afeec5` - Drop transient camera failures while guiding instead of stopping (#136)
+- `ca7862d3` - Make the restart helper wait on its own instance's lock (#135)
+- `9b7ab135` - Keep the instance lock in the runtime dir; never block on a log box (#135)
+- `b6ec4b0d` - Say in the get_guide_history comment that Ara polls it
+- `8a35e6a5` - Document the display-window removal (#115 step 2)
+- `9f18c490` - Remove OptionsButton and the unused wxLed (#115 step 2)
+- `4c08a3e0` - Remove the status bar and toolbar art (aui_controls) (#115 step 2)
+- `d652fe08` - Move get_guide_history to GuideHistory; drop the graphs (#115 step 2)
+- `bcf90d64` - Remove the Target, Star Profile and AO Position windows (#115 step 2)
+- `2cbfc654` - Add a wx-free GuideHistory for get_guide_history (#115 step 2)
+- `c54e7cba` - Remove the polar drift and drift align tools; the guider no longer slews
+- `cb83a5fa` - Delete GUI-only features no RPC method reaches
+- `f12eeb86` - Remove the Static PA tool; Ara's polar alignment replaces it
+- `7e76c671` - Remove the embedded web UI; keep the HTTP port for Ara's two data routes
+- `e402bc67` - Report each guide step's move time and time Alpaca pulses from the send
+- `8140e96c` - Apply set_profile_setup to the live mount and camera without a restart
+- `8d014355` - Bound the calibration frame retry after a reconnect
+- `11c69d36` - Retry a calibration frame after a transient camera error
+- `ca3ae572` - Back off the Alpaca ImageReady poll during the readout
+- `9ce0432b` - Answer a JSON-RPC request refused before dispatch with its own id
+- `43a64152` - Guard degenerate Static PA detection grids and tidy two #106 notes
+- `9680aa87` - Start Static PA rotation progress at zero on every run
+- `29faaa2b` - Re-run the review on the updated review workflow (#108)
+- `197fabf4` - Keep the review agent from delegating to background subagents
+- `a4538ac9` - Re-run the review on the updated review workflow (#107)
+- `ead1bb4c` - Keep the review agent's execution log; tell it how to work within its tools
+- `bbfc2987` - Pass the retry blocker to wxString::Format through FromStd
+- `391d6941` - Address the #106 review: clean the reconnect reason, re-gate a probe in flight
+- `2c672425` - Keep the Static PA live readout on the star through bolt turns
+- `081905d7` - Skip Static PA frames exposed while an RA step is moving
+- `915ef574` - Retry equipment that failed to connect, and connect it before guide
+- `3c2955d2` - Report the camera's reason when a capture fails
+- `f99f44f4` - Correct the event-server comments on reconnect-failed and deferred reconnects
+- `4f57d4dc` - Add capture-error injection to the fake Alpaca camera
+- `68a7b04f` - Keep the camera reconnect events ordered, terminal and loop-neutral
+- `425d917c` - Reconnect an Alpaca camera after 3 consecutive 1280 acquisition failures
+- `74f79bfc` - Put back the sticky-lock setting when a calibrating guide request is aborted
+- `64c4c723` - End the stale guide request in restore_calibration; refuse when not connected
+- `3b424c96` - Reconnect an Alpaca camera the server reports as not connected (#103)
+- `9037b266` - Keep event_server.cpp's CRLF line endings
+- `93b464c0` - Add restore_calibration: put back the saved calibration after a failed recalibrate
+- `790f294f` - Refuse the camera Setup button during a dark build; keep the choice widget on the camera in use
+- `2d70520e` - Veto a window close during a dark capture; guard the capture thread against throws
+- `498211d5` - Restore the CRLF line endings of event_server.cpp
+- `a33be143` - Escape the newline in the deferred-reconnect debug line
+- `1eabe661` - Defer a camera auto-reconnect raised during a dark capture until the build ends
+- `5cea9071` - Check the dark build in set_exposure through DarkBuildActive(): the macro is defined later
+- `51e7c101` - Refuse camera setters and the Gear dialog's camera buttons during a dark build
+- `22a1c398` - Format the capture thread lambda as clang-format wants
+- `9c70fcf9` - Keep the RPC servers answering while a dark build captures a frame (#100)
 
 ## [2.2.0] - 2026-11-01
 
