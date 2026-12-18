@@ -350,6 +350,115 @@ TEST(PlanAxis, DecNoneZeroesBothDirectionsButNotRa)
     EXPECT_EQ(Plan(Dir::East, 500, GUIDE_STEP, Policy(DecMode::None)).ms, 500);
 }
 
+// --- DecStartReverse: a guide start's one Dec correction against a North- or South-only mode ---
+
+namespace
+{
+// Scope::MoveAxis's use: the allowance decides the policy, then PlanAxis the pulse
+AxisPlan StartStep(DecStartReverse& r, Dir dir, int ms, DecMode mode, unsigned opts = GUIDE_STEP)
+{
+    AxisPolicy p = Policy(mode);
+    p.decReverseAllowed = r.OnGuideStep(dir, ms, opts, mode);
+    return Plan(dir, ms, opts, p);
+}
+} // namespace
+
+TEST(DecStartReverse, UnarmedTheModeFiltersAsBefore)
+{
+    DecStartReverse r;
+    AxisPlan south = StartStep(r, Dir::South, 1300, DecMode::North);
+    EXPECT_EQ(south.ms, 0);
+    EXPECT_TRUE(south.zeroedByDecMode);
+    EXPECT_FALSE(south.againstDecMode);
+}
+
+TEST(DecStartReverse, ArmedLetsGuideStepsAgainstTheModeGoUntilOneGoesTheModesWay)
+{
+    // RC51 2026-12-17: North only, the star 2.8 px on the South side after the calibration, Dec backlash over
+    // 5.5 s: the first South steps only take up the backlash, so several go before the star moves
+    for (DecMode mode : { DecMode::North, DecMode::South })
+    {
+        SCOPED_TRACE(mode == DecMode::North ? "North" : "South");
+        Dir allowed = mode == DecMode::North ? Dir::North : Dir::South;
+        Dir forbidden = mode == DecMode::North ? Dir::South : Dir::North;
+        DecStartReverse r;
+        r.Arm();
+        for (int i = 0; i < 5; i++)
+        {
+            AxisPlan back = StartStep(r, forbidden, 1300, mode);
+            EXPECT_EQ(back.ms, 1300);
+            EXPECT_TRUE(back.againstDecMode);
+            EXPECT_FALSE(back.zeroedByDecMode);
+        }
+        // RA steps and an empty Dec step leave it armed
+        EXPECT_EQ(StartStep(r, Dir::West, 400, mode).ms, 400);
+        EXPECT_EQ(StartStep(r, allowed, 0, mode).ms, 0);
+        EXPECT_TRUE(r.Armed());
+        // the star crossed the lock position: the mode's own direction goes, and ends the allowance
+        EXPECT_EQ(StartStep(r, allowed, 300, mode).ms, 300);
+        EXPECT_FALSE(r.Armed());
+        // no ping-pong through the backlash: the other way is filtered again for the rest of the guiding
+        for (int i = 0; i < 3; i++)
+        {
+            AxisPlan again = StartStep(r, forbidden, 1300, mode);
+            EXPECT_EQ(again.ms, 0);
+            EXPECT_TRUE(again.zeroedByDecMode);
+        }
+    }
+}
+
+TEST(DecStartReverse, AStarAlreadyOnTheModesSideNeverReverses)
+{
+    DecStartReverse r;
+    r.Arm();
+    EXPECT_EQ(StartStep(r, Dir::North, 500, DecMode::North).ms, 500);
+    EXPECT_EQ(StartStep(r, Dir::South, 500, DecMode::North).ms, 0);
+}
+
+TEST(DecStartReverse, DisarmEndsItAtTheSettlesEnd)
+{
+    DecStartReverse r;
+    r.Arm();
+    EXPECT_EQ(StartStep(r, Dir::South, 500, DecMode::North).ms, 500);
+    r.Disarm();
+    EXPECT_EQ(StartStep(r, Dir::South, 500, DecMode::North).ms, 0);
+}
+
+TEST(DecStartReverse, OnlyGuideStepsAreLetGo)
+{
+    // a deduced move (a lost star) stays filtered and does not end the allowance
+    DecStartReverse r;
+    r.Arm();
+    EXPECT_EQ(StartStep(r, Dir::South, 500, DecMode::North, DEDUCED_MOVE).ms, 0);
+    EXPECT_EQ(StartStep(r, Dir::North, 500, DecMode::North, DEDUCED_MOVE).ms, 500);
+    EXPECT_TRUE(r.Armed());
+    // a policy that allows the reverse still does not let a deduced move go
+    AxisPolicy p = Policy(DecMode::North);
+    p.decReverseAllowed = true;
+    EXPECT_EQ(Plan(Dir::South, 500, DEDUCED_MOVE, p).ms, 0);
+}
+
+TEST(DecStartReverse, AutoAndNoneAreUnchanged)
+{
+    DecStartReverse r;
+    r.Arm();
+    EXPECT_EQ(StartStep(r, Dir::South, 500, DecMode::None).ms, 0);
+    EXPECT_EQ(StartStep(r, Dir::North, 500, DecMode::Auto).ms, 500);
+    EXPECT_EQ(StartStep(r, Dir::South, 500, DecMode::Auto).ms, 500);
+    EXPECT_TRUE(r.Armed()); // neither mode uses it, so neither ends it
+}
+
+TEST(DecStartReverse, TheMaxDecDurationStillClampsTheReverseStep)
+{
+    DecStartReverse r;
+    r.Arm();
+    AxisPolicy p = Policy(DecMode::North, 2500, 2500);
+    p.decReverseAllowed = r.OnGuideStep(Dir::South, 4000, GUIDE_STEP, DecMode::North);
+    AxisPlan plan = Plan(Dir::South, 4000, GUIDE_STEP, p);
+    EXPECT_EQ(plan.ms, 2500);
+    EXPECT_TRUE(plan.limited);
+}
+
 TEST(PlanAxis, DecAutoZeroesNothing)
 {
     EXPECT_EQ(Plan(Dir::North, 500, GUIDE_STEP, Policy(DecMode::Auto)).ms, 500);

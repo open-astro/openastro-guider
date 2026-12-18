@@ -66,6 +66,7 @@ public:
     bool stepGuider = false;
     bool aoBump = false;
     ControllerDecMode decMode = ControllerDecMode::Auto;
+    bool decStartReverse = false; // the scope's DecStartReverse is armed
 
     // the frame
     bool captureActive = false;
@@ -154,6 +155,11 @@ public:
     {
         log.push_back(std::string("SetDecGuideMode(") + ModeName(mode) + ")");
         decMode = mode;
+    }
+    void SetScopeDecStartReverse(bool allow) override
+    {
+        decStartReverse = allow;
+        log.push_back(allow ? "DecStartReverse(1)" : "DecStartReverse(0)");
     }
     wxString DecGuideModeStr(ControllerDecMode mode) const override { return ModeName(mode); }
     void NotifyMountSettleDone(bool success) override { log.push_back(success ? "MountSettleDone(1)" : "MountSettleDone(0)"); }
@@ -728,6 +734,99 @@ TEST_F(PhdControllerTest, AGuideAfterADitherDoesNotRestoreItsDecGuideMode)
     ASSERT_TRUE(Guide(0));
     EXPECT_EQ(RunToIdle(), 3);
     EXPECT_EQ(host.CountPrefix("SetDecGuideMode"), 0);
+}
+
+// --- a guide start's one Dec correction against a North- or South-only mode
+
+TEST_F(PhdControllerTest, AGuideStartOnANorthOnlyScopeAllowsOneDecCorrectionUntilTheSettleEnds)
+{
+    // RC51 2026-12-17: Dec guide mode North, the calibration ended with the star 2.8 px on the side that needs
+    // a South pulse, and nothing corrected it until the drift brought it back 190 s later
+    for (ControllerDecMode mode : { ControllerDecMode::North, ControllerDecMode::South })
+    {
+        SCOPED_TRACE(ModeName(mode));
+        host = FakeHost();
+        PhdController::OnAppInit(host);
+        host.decMode = mode;
+        ASSERT_TRUE(Guide(GUIDEOPT_FORCE_RECAL | GUIDEOPT_USE_STICKY_LOCK));
+        host.Frame();
+        host.Frame();
+        host.CompleteCalibration();
+        host.log.clear();
+        g_nowMs += 1000;
+        host.Frame(); // the settle begins
+        EXPECT_EQ(host.Calls(),
+                  (std::vector<std::string> { "SetLockPosIsSticky(0)", "SettleBegin", "Log(Settling started)",
+                                              "DecStartReverse(1)" }));
+        EXPECT_TRUE(host.decStartReverse);
+        host.log.clear();
+        EXPECT_EQ(RunToIdle(), 3);
+        EXPECT_EQ(host.Calls(), (std::vector<std::string> { "DecStartReverse(0)", kDoneOk, "Log(Settling complete)",
+                                                            "MountSettleDone(1)" }));
+        EXPECT_FALSE(host.decStartReverse);
+        EXPECT_EQ(host.decMode, mode); // the mode itself is never changed
+        EXPECT_EQ(host.CountPrefix("SetDecGuideMode"), 0);
+    }
+}
+
+TEST_F(PhdControllerTest, AGuideStartEndsTheDecCorrectionOnATimeoutAndOnAnAbort)
+{
+    for (bool timeout : { true, false })
+    {
+        SCOPED_TRACE(timeout ? "timeout" : "abort");
+        host = FakeHost();
+        PhdController::OnAppInit(host);
+        Guiding();
+        host.decMode = ControllerDecMode::North;
+        host.guideError = 5.0;
+        ASSERT_TRUE(Guide(0, Settle(1.5, 2, 4)));
+        EXPECT_TRUE(host.decStartReverse);
+        if (timeout)
+            EXPECT_EQ(RunToIdle(), 4);
+        else
+        {
+            g_nowMs += 1000;
+            host.Frame();
+            PhdController::AbortController("Guiding stopped");
+        }
+        EXPECT_FALSE(host.decStartReverse);
+        EXPECT_EQ(host.Count("DecStartReverse(1)"), 1);
+        EXPECT_EQ(host.Count("DecStartReverse(0)"), 1);
+    }
+}
+
+TEST_F(PhdControllerTest, NoDecCorrectionAgainstTheModeWhenItDoesNotApply)
+{
+    struct Case
+    {
+        const char *name;
+        ControllerDecMode mode;
+        bool stepGuider;
+        bool settleByFrames;
+        bool dither;
+    };
+    for (const Case& c : { Case { "Auto", ControllerDecMode::Auto, false, false, false },
+                           Case { "None", ControllerDecMode::None, false, false, false },
+                           Case { "StepGuider", ControllerDecMode::North, true, false, false },
+                           Case { "NoSettleTime", ControllerDecMode::North, false, true, false },
+                           Case { "DitherHasItsOwnOverride", ControllerDecMode::North, false, false, true } })
+    {
+        SCOPED_TRACE(c.name);
+        host = FakeHost();
+        PhdController::OnAppInit(host);
+        Guiding();
+        host.decMode = c.mode;
+        host.stepGuider = c.stepGuider;
+        SettleParams settle = Settle();
+        if (c.settleByFrames)
+            settle.settleTimeSec = 9999; // SETTLING_TIME_DISABLED
+        if (c.dither)
+            ASSERT_TRUE(Dither(3, false));
+        else
+            ASSERT_TRUE(Guide(0, settle));
+        EXPECT_GE(RunToIdle(), 0);
+        EXPECT_EQ(host.CountPrefix("DecStartReverse"), 0);
+    }
 }
 
 // --- STATE_WAIT_SELECTED: a star auto-selected that never becomes selected

@@ -43,6 +43,7 @@ public:
         return static_cast<ControllerDecMode>(static_cast<Scope *>(pMount)->GetDecGuideMode());
     }
     void SetScopeDecGuideMode(ControllerDecMode mode) override { TheScope()->SetDecGuideMode(static_cast<int>(mode)); }
+    void SetScopeDecStartReverse(bool allow) override { TheScope()->AllowDecStartReverse(allow); }
     wxString DecGuideModeStr(ControllerDecMode mode) const override
     {
         return Scope::DecGuideModeStr(static_cast<DEC_GUIDE_MODE>(mode));

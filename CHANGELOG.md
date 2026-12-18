@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A guide start with Dec guide mode North or South now brings back a star that starts on the side that mode never corrects. On RC51 (2026-12-17) the Guiding Assistant measured over 5.5 s of Dec backlash and Ara set North only; the calibration ended with the star 2.8 px (18") on the side that needs a South pulse, every South step was zeroed, and the star sat there until the drift brought it back 190 s later, so the settle timed out ("timed-out waiting for guider to settle"). For a `guide` request's settle (with a settle time; not for an AO) the guider now lets Dec guide steps against the one-direction mode go until the first step in the mode's own direction, which says the star crossed the lock position, and then filters them again for the rest of the guiding; the end of the settle (done, timed out or aborted) ends it too. PHD2 already allows both Dec directions for a dither's settle (it sets Auto for the settle); a guide start goes one step less far, one correction back to the lock and never a reversal after it, so a mount with large Dec backlash cannot ping-pong through it. The mode itself is not changed or saved, deduced moves (a lost star) stay filtered, the max Dec duration still applies and the backlash compensation stays off. The debug log shows `Dec start reverse armed`, each step let go (`Dec start reverse: N 1300 ms against Dec guide mode South`) and the end. The rule is `guide_move_plan::DecStartReverse` (tested by `test_guide_move_plan`), armed and disarmed by `PhdController` (`test_phd_controller`); the physics lane of the daemon e2e job gains a scenario (Dec guide mode South, the star moved 3 px the way only North pulses correct, `guide` without recalibration: Status 0, North pulses against the mode, no North pulse after a South one).
+
 ## [3.0.0] - 2026-12-16
 
 ### Added
