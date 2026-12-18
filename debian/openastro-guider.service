@@ -1,7 +1,11 @@
 [Unit]
 Description=OpenAstro Guider Headless Guiding Server
 Documentation=https://github.com/open-astro/openastro-guider
-After=network-online.target
+# After time-sync.target so the logs are named from the right clock on a board with no real-time clock (#326).
+# Ordered only, not pulled in (systemd.special(7): a passive target its consumers order after). It waits for NTP
+# only where systemd-time-wait-sync.service is enabled; with no network at a dark site it does not hold the start,
+# and the daemon reopens its logs under the right name when the clock is set later.
+After=network-online.target time-sync.target
 Wants=network-online.target
 
 [Service]

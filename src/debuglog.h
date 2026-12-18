@@ -38,12 +38,20 @@
 
 #include "logger.h"
 
+#include <chrono>
+#include <cstdint>
+
 class DebugLog : public wxFFile, public Logger
 {
     bool m_enabled;
     wxCriticalSection m_criticalSection;
     wxDateTime m_lastWriteTime;
+    std::chrono::steady_clock::time_point m_lastWriteSteady; // to tell a set clock from time passing (#326)
+    std::uint64_t m_bytesInFile; // the open file's size, to start a new file past 50 MB
     wxString m_path;
+
+    static wxString PathFor(const wxDateTime& fileTime);
+    bool StartNewFileLocked(const char *reason);
 
 public:
     DebugLog();

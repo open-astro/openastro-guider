@@ -143,6 +143,18 @@ void AlpacaClient::SetTimeoutMs(long totalMs, long connectMs)
     }
 }
 
+thread_local bool AlpacaClient::t_quietRequests = false;
+
+AlpacaClient::QuietRequests::QuietRequests() : m_prev(t_quietRequests)
+{
+    t_quietRequests = true;
+}
+
+AlpacaClient::QuietRequests::~QuietRequests()
+{
+    t_quietRequests = m_prev;
+}
+
 void AlpacaClient::SetLogRequests(bool log)
 {
     wxMutexLocker lock(m_mutex);
@@ -248,7 +260,8 @@ bool AlpacaClient::Get(const wxString& endpoint, JsonParser& parser, long *error
 
     wxString url = AppendClientInfo(BuildRequestUrl(endpoint), wxString());
 
-    if (m_logRequests)
+    // One line per request (#326); the response body is logged only when the request fails
+    if (m_logRequests && !t_quietRequests)
         Debug.Write(wxString::Format("AlpacaClient GET: %s\n", url));
     curl_easy_setopt(m_curl, CURLOPT_URL, static_cast<const char *>(url.mb_str(wxConvUTF8)));
 
@@ -365,13 +378,9 @@ bool AlpacaClient::Get(const wxString& endpoint, JsonParser& parser, long *error
     curl_off_t downloadSize = 0;
     curl_easy_getinfo(m_curl, CURLINFO_SIZE_DOWNLOAD_T, &downloadSize);
 
-    // Log the actual response for debugging (truncate if too long)
+    // The response, truncated, for the failure lines below: a successful response is not logged (#326)
     wxString responsePreview = responseStr.length() > 500 ? wxString(responseStr.substr(0, 500).c_str(), wxConvUTF8) + "..."
                                                           : wxString(responseStr.c_str(), wxConvUTF8);
-    if (m_logRequests)
-        Debug.Write(wxString::Format(
-            "AlpacaClient GET response (HTTP %ld, received %ld bytes, expected %lld bytes, downloaded %lld bytes): %s\n",
-            httpCode, (long) responseStr.length(), (long long) contentLength, (long long) downloadSize, responsePreview));
 
     // If we got HTTP 200 but 0 bytes, this is suspicious
     if (httpCode == 200 && responseStr.length() == 0 && contentLength > 0)
@@ -409,14 +418,18 @@ bool AlpacaClient::Get(const wxString& endpoint, JsonParser& parser, long *error
 
     if (httpCode != 200)
     {
-        Debug.Write(wxString::Format("AlpacaClient GET returned HTTP %ld\n", httpCode));
+        Debug.Write(wxString::Format("AlpacaClient GET %s returned HTTP %ld (received %ld bytes, expected %lld bytes, "
+                                     "downloaded %lld bytes): %s\n",
+                                     endpoint, httpCode, (long) responseStr.length(), (long long) contentLength,
+                                     (long long) downloadSize, responsePreview));
         callErr.Set(CallKind::Http, httpCode, 0, BodyForCallError(responseStr));
         return false;
     }
 
     if (!parser.Parse(responseStr))
     {
-        Debug.Write(wxString::Format("AlpacaClient: JSON parse error: %s\n", parser.ErrorDesc()));
+        Debug.Write(wxString::Format("AlpacaClient GET %s: JSON parse error: %s, response: %s\n", endpoint, parser.ErrorDesc(),
+                                     responsePreview));
         callErr.Set(CallKind::Parse, httpCode, 0, parser.ErrorDesc() ? parser.ErrorDesc() : "");
         return false;
     }
@@ -770,33 +783,19 @@ bool AlpacaClient::GetDouble(const wxString& endpoint, double *value, long *erro
         return false;
     }
 
-    // Debug: log all fields found in the JSON object
-    wxString foundFields = "";
-    json_for_each(n, root)
-    {
-        if (n->name)
-        {
-            foundFields += wxString::Format("'%s' (type %d), ", n->name, n->type);
-        }
-    }
-    Debug.Write(wxString::Format("AlpacaClient GetDouble: Found fields in response: %s\n", foundFields));
-
     // Try to find "Value" field first (standard Alpaca API format)
     json_for_each(n, root)
     {
         if (n->name && strcmp(n->name, "Value") == 0)
         {
-            Debug.Write(wxString::Format("AlpacaClient GetDouble: Found 'Value' field, type=%d\n", n->type));
             if (n->type == JSON_FLOAT)
             {
                 *value = n->float_value;
-                Debug.Write(wxString::Format("AlpacaClient GetDouble: Parsed float value: %.2f\n", *value));
                 return true;
             }
             else if (n->type == JSON_INT)
             {
                 *value = static_cast<double>(n->int_value);
-                Debug.Write(wxString::Format("AlpacaClient GetDouble: Parsed integer value as double: %.2f\n", *value));
                 return true;
             }
             else
@@ -839,20 +838,14 @@ bool AlpacaClient::GetDouble(const wxString& endpoint, double *value, long *erro
         {
             if (n->name && wxString(n->name, wxConvUTF8).CmpNoCase(propertyName) == 0)
             {
-                Debug.Write(wxString::Format("AlpacaClient GetDouble: Found property name '%s' directly, type=%d\n",
-                                             propertyName, n->type));
                 if (n->type == JSON_FLOAT)
                 {
                     *value = n->float_value;
-                    Debug.Write(
-                        wxString::Format("AlpacaClient GetDouble: Parsed float value from property name: %.2f\n", *value));
                     return true;
                 }
                 else if (n->type == JSON_INT)
                 {
                     *value = static_cast<double>(n->int_value);
-                    Debug.Write(wxString::Format(
-                        "AlpacaClient GetDouble: Parsed integer value as double from property name: %.2f\n", *value));
                     return true;
                 }
             }
@@ -924,34 +917,20 @@ bool AlpacaClient::GetInt(const wxString& endpoint, int *value, long *errorCode)
         return false;
     }
 
-    // Debug: log all fields found in the JSON object
-    wxString foundFields = "";
-    json_for_each(n, root)
-    {
-        if (n->name)
-        {
-            foundFields += wxString::Format("'%s' (type %d), ", n->name, n->type);
-        }
-    }
-    Debug.Write(wxString::Format("AlpacaClient GetInt: Found fields in response: %s\n", foundFields));
-
     // Try to find "Value" field first (standard Alpaca API format)
     json_for_each(n, root)
     {
         if (n->name && strcmp(n->name, "Value") == 0)
         {
-            Debug.Write(wxString::Format("AlpacaClient GetInt: Found 'Value' field, type=%d\n", n->type));
             if (n->type == JSON_INT)
             {
                 *value = n->int_value;
-                Debug.Write(wxString::Format("AlpacaClient GetInt: Parsed integer value: %d\n", *value));
                 return true;
             }
             else if (n->type == JSON_FLOAT)
             {
                 // Some servers might return floats for integers
                 *value = static_cast<int>(n->float_value);
-                Debug.Write(wxString::Format("AlpacaClient GetInt: Parsed float value as integer: %d\n", *value));
                 return true;
             }
             else
@@ -994,19 +973,14 @@ bool AlpacaClient::GetInt(const wxString& endpoint, int *value, long *errorCode)
         {
             if (n->name && wxString(n->name, wxConvUTF8).CmpNoCase(propertyName) == 0)
             {
-                Debug.Write(wxString::Format("AlpacaClient GetInt: Found property name '%s' directly, type=%d\n", propertyName,
-                                             n->type));
                 if (n->type == JSON_INT)
                 {
                     *value = n->int_value;
-                    Debug.Write(wxString::Format("AlpacaClient GetInt: Parsed integer value from property name: %d\n", *value));
                     return true;
                 }
                 else if (n->type == JSON_FLOAT)
                 {
                     *value = static_cast<int>(n->float_value);
-                    Debug.Write(wxString::Format("AlpacaClient GetInt: Parsed float value as integer from property name: %d\n",
-                                                 *value));
                     return true;
                 }
             }
@@ -1084,27 +1058,13 @@ bool AlpacaClient::GetBool(const wxString& endpoint, bool *value, long *errorCod
         return false;
     }
 
-    // Debug: log all fields found in the JSON object
-    wxString foundFields = "";
-    json_for_each(n, root)
-    {
-        if (n->name)
-        {
-            foundFields += wxString::Format("'%s' (type %d), ", n->name, n->type);
-        }
-    }
-    Debug.Write(wxString::Format("AlpacaClient GetBool: Found fields in response: %s\n", foundFields));
-
     json_for_each(n, root)
     {
         if (n->name && strcmp(n->name, "Value") == 0)
         {
-            Debug.Write(wxString::Format("AlpacaClient GetBool: Found 'Value' field, type=%d, int_value=%ld\n", n->type,
-                                         (long) n->int_value));
             if (n->type == JSON_BOOL)
             {
                 *value = n->int_value != 0;
-                Debug.Write(wxString::Format("AlpacaClient GetBool: Parsed boolean value: %s\n", *value ? "true" : "false"));
                 callErr.Succeeded();
                 return true;
             }
@@ -1112,8 +1072,6 @@ bool AlpacaClient::GetBool(const wxString& endpoint, bool *value, long *errorCod
             {
                 // Some Alpaca servers return integers (0/1) instead of booleans
                 *value = n->int_value != 0;
-                Debug.Write(
-                    wxString::Format("AlpacaClient GetBool: Parsed integer value as boolean: %s\n", *value ? "true" : "false"));
                 callErr.Succeeded();
                 return true;
             }

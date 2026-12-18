@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The debug log no longer fills the disk, and is named from the right clock (#326). On the rig one debug log reached 118 MB in a night and another 181 MB, most of it `AlpacaClient` lines: every Alpaca request wrote its response and its JSON fields, and the wait for each guide pulse polled `ispulseguiding` every 20 ms with five lines a poll. Now a request writes one line (the request), and its response only when it fails; the pulse wait writes one `scope move finished after X + Y ms, N polls` line. A debug log past 50 MB is closed and the log goes on in a new file, and the debug and guide logs in the log folder are kept under 500 MB together, oldest first, at start and at every new file (the 30-day limit stays). The service now starts after `time-sync.target`, and when the clock jumps forward more than 10 minutes while the daemon runs (NTP setting a board with no real-time clock), the logs are reopened under the time now instead of the stale day's file. The rules are in the wx-free `src/log_limits.cpp`, tested by `test_log_limits`.
+
 ## [3.0.0] - 2026-12-16
 
 ### Added
