@@ -37,6 +37,10 @@
 
 #include "log_limits.h"
 
+#include <chrono>
+#if defined(__linux__)
+# include <time.h>
+#endif
 #include <wx/dir.h>
 #include <wx/filename.h>
 
@@ -44,8 +48,7 @@
 const int RetentionPeriod = 30;
 
 DebugLog::DebugLog()
-    : m_enabled(false), m_lastWriteTime(wxDateTime::UNow()), m_lastWriteSteady(std::chrono::steady_clock::now()),
-      m_bytesInFile(0)
+    : m_enabled(false), m_lastWriteTime(wxDateTime::UNow()), m_lastWriteElapsedMs(ElapsedMs()), m_bytesInFile(0)
 {
 }
 
@@ -100,6 +103,18 @@ bool DebugLog::Enable(bool enable)
     m_enabled = enable;
 
     return prevState;
+}
+
+// Milliseconds on a clock that nobody sets and that, on Linux, counts a suspend too (CLOCK_BOOTTIME), so a resume
+// after a long suspend is not taken for a clock jump (#326)
+std::int64_t DebugLog::ElapsedMs()
+{
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return static_cast<std::int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+#endif
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 wxString DebugLog::PathFor(const wxDateTime& fileTime)
@@ -193,8 +208,11 @@ void DebugLog::RemoveOldFiles()
     patterns.Add("PHD2_DebugLog*.txt");
     patterns.Add("PHD2_GuideLog*.txt");
     wxArrayString keep;
-    if (!m_path.IsEmpty())
-        keep.Add(wxFileName(m_path).GetFullName());
+    {
+        wxCriticalSectionLocker lock(m_criticalSection);
+        if (!m_path.IsEmpty())
+            keep.Add(wxFileName(m_path).GetFullName());
+    }
     if (GuideLog.File().IsOpened())
         keep.Add(wxFileName(GuideLog.File().GetName()).GetFullName());
     Logger::CapMatchingFiles(patterns, wxULongLong(LogLimits::kMaxFolderBytes), keep);
@@ -245,9 +263,9 @@ wxString DebugLog::Write(const wxString& str)
         wxDateTime now = wxDateTime::UNow();
         wxTimeSpan deltaTime = now - m_lastWriteTime;
         m_lastWriteTime = now;
-        auto steadyNow = std::chrono::steady_clock::now();
-        long long steadyMs = std::chrono::duration_cast<std::chrono::milliseconds>(steadyNow - m_lastWriteSteady).count();
-        m_lastWriteSteady = steadyNow;
+        std::int64_t elapsedNow = ElapsedMs();
+        std::int64_t steadyMs = elapsedNow - m_lastWriteElapsedMs;
+        m_lastWriteElapsedMs = elapsedNow;
 
         // A clock set forward (NTP on a board with no real-time clock, #326): the logs named from the old clock are
         // reopened under the right name by the app's rollover, on the main thread, after this line is written
@@ -267,7 +285,11 @@ wxString DebugLog::Write(const wxString& str)
     }
 
     if (startedNewFile)
-        RemoveOldFiles(); // keep the folder under its cap during a long session
+    {
+        // Keep the folder under its cap during a long session. On the main thread, where the guide log is opened and
+        // closed, so its open file is read safely
+        wxGetApp().CallAfter([]() { Debug.RemoveOldFiles(); });
+    }
     if (clockJumped)
     {
         Write("the clock jumped forward: reopening the logs under the time now\n");
