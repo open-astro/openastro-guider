@@ -504,15 +504,22 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
         {
             result = MOVE_ERROR;
 
-            // At most one alert every 30 s, not one per failed pulse (guide_move_plan.h, #188)
-            if (!WorkerThread::InterruptRequested() && m_pulseFailedAlertThrottle.ShouldRaise(guide_move_plan::AlertClockS()))
+            // Once, then again only after a pulse went through and a minute passed (guide_move_plan.h, #188)
+            if (!WorkerThread::InterruptRequested())
             {
-                pFrame->SuppressibleAlert(PulseGuideFailedAlertEnabledKey(),
-                                          _("PulseGuide command to mount has failed - guiding is likely to be ineffective."),
-                                          SuppressPulseGuideFailedAlert, 0);
+                if (m_pulseFailedAlertThrottle.ShouldRaise(guide_move_plan::AlertClockS()))
+                    pFrame->SuppressibleAlert(
+                        PulseGuideFailedAlertEnabledKey(),
+                        _("PulseGuide command to mount has failed - guiding is likely to be ineffective."),
+                        SuppressPulseGuideFailedAlert, 0);
+                else
+                    Debug.Write("PulseGuide failed, alert already raised\n");
             }
         }
     }
+
+    if (result == MOVE_OK)
+        m_pulseFailedAlertThrottle.PulseWentThrough();
 
     if (result == MOVE_ERROR_SLEWING)
     {

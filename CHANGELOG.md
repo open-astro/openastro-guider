@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The "PulseGuide command to mount has failed" alert (an `Alert` event) is now raised once while a mount's pulses keep failing, not once every 30 s (#188). Ara pauses imaging on every `Alert`, so on the rig one failing mount paused it again and again. The first failed pulse still raises it at once; it is raised again only after a pulse has gone through and at least 60 s have passed since the last one, so a mount that fails now and then alerts at most once a minute, and one that stops taking pulses alerts once and then, after 10 failed moves in a row, stops guiding with its own alert (#213). Every failed pulse is still in the debug log, and one held back writes "PulseGuide failed, alert already raised". The rule is `PulseFailedAlertThrottle` in the wx-free `guide_move_plan`, tested in `test_guide_move_plan`; the faults lane of the daemon e2e run now requires one PulseGuide `Alert` for a run of failed pulses.
+
 ## [3.0.0] - 2026-12-16
 
 ### Added
