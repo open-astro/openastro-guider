@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `test_algorithm_slot` no longer fails the build on hosts where ThreadSanitizer cannot run, such as a Raspberry Pi 5, whose kernel uses a 47-bit address space that the aarch64 TSan runtime does not support (#325). When the runtime stops with "unsupported VMA range", CTest now reports the test as skipped instead of failed, so `build-deb.sh` packages there; other hosts still run it under TSan.
+
 ## [3.0.0] - 2026-12-16
 
 ### Added
