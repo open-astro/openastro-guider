@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A guide pulse no longer fails when the Alpaca server answers the PulseGuide request late. The guider gave the mount 2 s past the end of the pulse to stop reporting IsPulseGuiding, counted from when the request was sent, so a request held past that (AlpacaBridge held dither pulses 2-6 s on RC51) left one poll and a "PulseGuide command to mount has failed" alert, about 30 times a night. The 2 s now start at the reply when that comes after the pulse end.
+
 ## [3.0.0] - 2026-12-16
 
 ### Added
