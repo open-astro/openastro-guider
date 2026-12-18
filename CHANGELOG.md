@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- An Alpaca mount's guide speed no longer stays Unknown for a whole session after one failed read. `ScopeAlpaca` read the guide rates once at connect and, on any failure, never asked again. On RC51 (HAE29C through AlpacaBridge) on 2026-12-17 the bridge answered `guideratedeclination` with 0x500 ("the mount's guide rate (:AG#) could not be read at connect") as the guider reconnected at 03:00, so both calibrations that night logged `RA Guide Speed = Unknown`, stored no guide speeds with the calibration, and skipped the guide-speed checks and the step-size refinement that need them, although the bridge served 0.5x sidereal before and after. Now only NotImplemented (0x400) or an HTTP 400/404 (the server does not know the member) stops the reads; any other failure is read again on the next `GetGuideRates`. The decision is in the wx-free `src/guide_rate_probe.cpp`, tested by `test_guide_rate_probe`.
+
 ## [3.0.0] - 2026-12-16
 
 ### Added
