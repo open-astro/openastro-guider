@@ -501,6 +501,19 @@ set_property(TARGET test_pulse_wait PROPERTY FOLDER "Unit tests")
 add_test(NAME test_pulse_wait COMMAND test_pulse_wait)
 
 ############################################################################
+# test_log_limits  --  log_limits.cpp: when the debug log starts a new file
+# (size cap, clock set forward) and which old logs go when the log folder is
+# over its size cap (#326). std-only.
+############################################################################
+add_executable(test_log_limits
+  ${PHD_TESTS_DIR}/logging/test_log_limits.cpp
+  ${phd_src_dir}/log_limits.cpp
+)
+target_link_libraries(test_log_limits PRIVATE phd_test_common)
+set_property(TARGET test_log_limits PROPERTY FOLDER "Unit tests")
+add_test(NAME test_log_limits COMMAND test_log_limits)
+
+############################################################################
 # test_guide_rate_probe  --  guide_rate_probe.cpp: whether ScopeAlpaca reads
 # the mount's guide rates again after a failed read. std-only.
 ############################################################################
@@ -858,7 +871,11 @@ add_test(NAME test_guider_state_machine COMMAND test_guider_state_machine)
 # its BuiltWithThreadSanitizer case is skipped. Run under setarch -R:
 # ThreadSanitizer runtimes older than the kernel can fail at startup on a
 # mapping in their shadow range when vm.mmap_rnd_bits is high (Ubuntu
-# 24.04), and ASLR off keeps every mapping where it expects.
+# 24.04), and ASLR off keeps every mapping where it expects. A host whose
+# kernel VMA size the TSan runtime does not support (Raspberry Pi 5: 47 bits;
+# aarch64 TSan takes only 39, 42 and 48) cannot run it at all: the runtime
+# prints "unsupported VMA range" and crashes, so the wrapper turns that
+# message into exit 77 and CTest reports the test as skipped (#325).
 ############################################################################
 add_executable(test_algorithm_slot
   ${PHD_TESTS_DIR}/guiding/test_algorithm_slot.cpp
@@ -874,7 +891,10 @@ if(NOT MSVC AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
 endif()
 find_program(PHD_SETARCH setarch)
 if(PHD_ALGORITHM_SLOT_TSAN AND PHD_SETARCH AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_test(NAME test_algorithm_slot COMMAND ${PHD_SETARCH} ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:test_algorithm_slot>)
+  add_test(NAME test_algorithm_slot COMMAND sh -c
+    "out=$(\"$@\" 2>&1); rc=$?; printf '%s\\n' \"$out\"; case $out in *'ThreadSanitizer: unsupported VMA range'*) exit 77;; esac; exit $rc"
+    sh ${PHD_SETARCH} ${CMAKE_SYSTEM_PROCESSOR} -R $<TARGET_FILE:test_algorithm_slot>)
+  set_tests_properties(test_algorithm_slot PROPERTIES SKIP_RETURN_CODE 77)
 else()
   add_test(NAME test_algorithm_slot COMMAND test_algorithm_slot)
 endif()

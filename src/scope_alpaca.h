@@ -57,7 +57,8 @@ private:
     guide_move_plan::PulseFailedAlertThrottle m_pulseFailedAlertThrottle;
 
     // Private helper functions
-    bool IsGuiding();
+    // log: write the "IsGuiding returns" line; the pulse wait's polls do not (#326)
+    bool IsGuiding(bool log = true);
     bool IsSlewing();
 
 public:

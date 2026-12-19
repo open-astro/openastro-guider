@@ -62,11 +62,12 @@ the faults lane, on a fake that answers ImageBytes, with one calibration (a long
   mount read errors       declination and sideofpier failing through the whole calibration: the calibration
   during calibration      completes, get_calibration_data reporting the unknown Dec and pierSide as null (#189);
                           the profile's first calibration turns auto_restore_calibration on
-  pulseguide errors       pulseguide failing while guiding: the first failed pulse raises an Alert, and then at most
-                          one every 30 s (#188), not one per failed pulse; guiding goes on through fewer than 10
-                          failed moves in a row, the mount stays connected; failing on, the 10th failed move in a row
-                          stops guiding (#213): an Alert naming the mount, then GuidingStopped; guide (no
-                          recalibration) settles once the pulses go through again
+  pulseguide errors       pulseguide failing while guiding: the first failed pulse raises one Alert, and no more
+                          while the pulses keep failing (#188), not one per failed pulse; guiding goes on through
+                          fewer than 10 failed moves in a row, the mount stays connected; failing on, the 10th failed
+                          move in a row stops guiding (#213): an Alert naming the mount, then GuidingStopped, and at
+                          most one PulseGuide Alert; guide (no recalibration) settles once the pulses go through
+                          again
   guide output off        set_guide_output_enabled false while guiding: the refused moves are not failed moves
                           (#213), so guiding goes on past 10 frames with no failed-moves Alert
   3rd camera drop         3 frames in a row failing with 1280 while guiding: 2 StarLost, then the #103 reconnect
@@ -148,7 +149,6 @@ QUICK_CALIBRATION = {"calibration_duration": 2500, "calibration_distance": 15}
 EXPOSURE_MS = 500
 SCALE_ALERT = "Binning or camera pixel size changed unexpectedly"
 PULSEGUIDE_ALERT = "PulseGuide command to mount has failed"
-PULSEGUIDE_ALERT_THROTTLE_S = 30  # the shortest time between two PulseGuide failed Alerts (#188)
 # the failed guide moves in a row of a mount that stop guiding (guide_move_plan::MAX_FAILED_GUIDE_MOVES, #213), and
 # the Alert that says so
 MAX_FAILED_GUIDE_MOVES = 10
@@ -1446,8 +1446,9 @@ def scenario_mount_read_errors_calibration(lane, args):
 
 
 def scenario_pulseguide_errors(lane):
-    """pulseguide failing while guiding: one Alert, at most one every 30 s (#188), guiding goes on through fewer than
-    10 failed moves in a row, the mount stays connected; the 10th failed move in a row stops guiding (#213)."""
+    """pulseguide failing while guiding: one Alert, none more while the pulses keep failing (#188), guiding goes on
+    through fewer than 10 failed moves in a row, the mount stays connected; the 10th failed move in a row stops
+    guiding (#213)."""
     cli, fake = lane.cli, lane.fake
     expect(cli.call("get_app_state") == "Guiding", "not guiding")
     # bigger corrections, so every frame sends a pulse
@@ -1469,13 +1470,10 @@ def scenario_pulseguide_errors(lane):
            f"{failed_moves} failed moves in the short run, expected 1 to {MAX_FAILED_GUIDE_MOVES - 1}")
     expect(not alerts(evs, FAILED_MOVES_ALERT), f"the failed-moves Alert after {failed_moves} failed moves")
     pulse_alerts = alerts(evs, PULSEGUIDE_ALERT)
-    # throttled (#188): the first failed pulse raises the Alert, and then at most one every
-    # PULSEGUIDE_ALERT_THROTTLE_S, not one per failed pulse (two a frame when both axes correct)
-    expect(failed > 1 and pulse_alerts, f"{len(pulse_alerts)} PulseGuide Alerts for {failed} failed pulses")
-    gaps = [b["_t"] - a["_t"] for a, b in zip(pulse_alerts, pulse_alerts[1:])]
-    expect(all(g > PULSEGUIDE_ALERT_THROTTLE_S - 1 for g in gaps),
-           f"{len(pulse_alerts)} PulseGuide Alerts for {failed} failed pulses, "
-           f"{[round(g, 1) for g in gaps]} s apart, expected at most one every {PULSEGUIDE_ALERT_THROTTLE_S} s")
+    # throttled (#188): the first failed pulse raises the Alert, and no more while the pulses keep failing (Ara
+    # pauses on every Alert), not one per failed pulse (two a frame when both axes correct)
+    expect(failed > 1 and len(pulse_alerts) == 1, f"{len(pulse_alerts)} PulseGuide Alerts for {failed} failed "
+                                                   "pulses, expected 1")
     expect(cli.call("get_app_state") == "Guiding", "not guiding after the pulseguide errors")
     expect(cli.call("get_connected", {"device": "mount"}) is True, "the mount disconnected")
     expect(not [e for e in evs if e["Event"].startswith("Equipment")], f"Equipment* events: {names_of(evs)}")
@@ -1512,6 +1510,9 @@ def scenario_pulseguide_errors(lane):
            f"{MAX_FAILED_GUIDE_MOVES}")
     stop_alerts = alerts(evs, FAILED_MOVES_ALERT)
     expect(len(stop_alerts) == 1, f"{len(stop_alerts)} failed-moves Alerts: {names_of(evs)}")
+    # pulses went through since the first run's Alert, so this run may raise one more, but no more than one (#188)
+    expect(len(alerts(evs, PULSEGUIDE_ALERT)) <= 1, f"{len(alerts(evs, PULSEGUIDE_ALERT))} PulseGuide Alerts for "
+                                                    f"{failed_moves} failed moves in a row, expected at most 1")
     msg = stop_alerts[0].get("Msg", "")
     expect(mount_connected_name(fake) in msg, f"the failed-moves Alert {msg!r} does not name the mount "
                                               f"{mount_connected_name(fake)!r}")

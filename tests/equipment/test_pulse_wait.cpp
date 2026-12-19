@@ -90,3 +90,17 @@ TEST(PulseWait, NegativePulseRequestTimesOutAfter15s)
 {
     EXPECT_EQ(PulseWait::RequestTimeoutMs(-1), 15000);
 }
+
+// RC51 2026-12-17: AlpacaBridge held dither PulseGuide requests for 2-6 s (a 117 ms pulse
+// answered after 2387 ms, a 1188 ms one after 5956 ms) and the mount still reported
+// IsPulseGuiding. Counting the grace from the pulse end meant one poll and a failed move,
+// about 30 times a night. The grace now starts at the reply when that is later.
+TEST(PulseWait, HeldRequestGetsItsGraceFromTheReply)
+{
+    EXPECT_FALSE(CompletionTimedOut(117, 2387 + 30, 2387));
+    EXPECT_FALSE(CompletionTimedOut(1188, 5956 + 2000, 5956));
+    EXPECT_TRUE(CompletionTimedOut(1188, 5956 + 2001, 5956));
+    // A reply before the pulse end (RC51's median is 63 ms) keeps the window counted from the pulse end
+    EXPECT_FALSE(CompletionTimedOut(1188, 3188, 63));
+    EXPECT_TRUE(CompletionTimedOut(1188, 3189, 63));
+}

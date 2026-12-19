@@ -54,6 +54,7 @@ public:
     virtual bool AoBumpInProgress() const = 0; // pMount is a step guider with a bump in progress
     virtual ControllerDecMode PrimaryScopeDecGuideMode() const = 0; // pMount is a scope
     virtual void SetScopeDecGuideMode(ControllerDecMode mode) = 0; // TheScope()
+    virtual void SetScopeDecStartReverse(bool allow) = 0; // TheScope()->AllowDecStartReverse
     virtual wxString DecGuideModeStr(ControllerDecMode mode) const = 0;
     virtual void NotifyMountSettleDone(bool success) = 0; // pMount->NotifyGuidingDitherSettleDone, with a pMount
 

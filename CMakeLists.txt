@@ -190,6 +190,8 @@ set(cam_SRC
   ${phd_src_dir}/atomic_file_write.h
   ${phd_src_dir}/pulse_wait.cpp
   ${phd_src_dir}/pulse_wait.h
+  ${phd_src_dir}/log_limits.cpp
+  ${phd_src_dir}/log_limits.h
   ${phd_src_dir}/guide_rate_probe.cpp
   ${phd_src_dir}/guide_rate_probe.h
   ${phd_src_dir}/capture_cleanup.cpp
