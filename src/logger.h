@@ -52,6 +52,9 @@ public:
 
     void RemoveMatchingFiles(const wxString& filePattern, int DaysOld);
     void RemoveOldDirectories(const wxString& dirPattern, int DaysOld);
+    // Deletes the oldest files matching any of the patterns until they hold no more than maxTotalBytes together
+    // (#326); keep names (file names, no folder) files still open, which are never deleted.
+    void CapMatchingFiles(const wxArrayString& filePatterns, wxULongLong maxTotalBytes, const wxArrayString& keep);
 };
 
 #endif

@@ -35,12 +35,22 @@
 
 #include "phd.h"
 
+#include "log_limits.h"
+
+#include <chrono>
+#if defined(__linux__)
+# include <time.h>
+#endif
 #include <wx/dir.h>
+#include <wx/filename.h>
 
 #define ALWAYS_FLUSH_DEBUGLOG
 const int RetentionPeriod = 30;
 
-DebugLog::DebugLog() : m_enabled(false), m_lastWriteTime(wxDateTime::UNow()) { }
+DebugLog::DebugLog()
+    : m_enabled(false), m_lastWriteTime(wxDateTime::UNow()), m_lastWriteElapsedMs(ElapsedMs()), m_bytesInFile(0)
+{
+}
 
 DebugLog::~DebugLog()
 {
@@ -95,6 +105,25 @@ bool DebugLog::Enable(bool enable)
     return prevState;
 }
 
+// Milliseconds on a clock that nobody sets and that, on Linux, counts a suspend too (CLOCK_BOOTTIME), so a resume
+// after a long suspend is not taken for a clock jump (#326)
+std::int64_t DebugLog::ElapsedMs()
+{
+#if defined(__linux__) && defined(CLOCK_BOOTTIME)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return static_cast<std::int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
+#endif
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+wxString DebugLog::PathFor(const wxDateTime& fileTime)
+{
+    // Keep log files separated for multiple PHD2 instances
+    wxString qualifier = wxGetApp().GetInstanceNumber() > 1 ? std::to_string(wxGetApp().GetInstanceNumber()) + "_" : "";
+    return Debug.GetLogDir() + PATHSEPSTR + _("PHD2_DebugLog_") + qualifier + fileTime.Format(_T("%Y-%m-%d_%H%M%S.txt"));
+}
+
 void DebugLog::InitDebugLog(bool enable, bool forceOpen)
 {
     const wxDateTime& logFileTime = wxGetApp().GetLogFileTime();
@@ -111,15 +140,15 @@ void DebugLog::InitDebugLog(bool enable, bool forceOpen)
 
     if (enable && (m_path.IsEmpty() || forceOpen))
     {
-        // Keep log files separated for multiple PHD2 instances
-        wxString qualifier = wxGetApp().GetInstanceNumber() > 1 ? std::to_string(wxGetApp().GetInstanceNumber()) + "_" : "";
-        m_path = GetLogDir() + PATHSEPSTR + _("PHD2_DebugLog_") + qualifier + logFileTime.Format(_T("%Y-%m-%d_%H%M%S.txt"));
+        m_path = PathFor(logFileTime);
 
         if (!wxFFile::Open(m_path, "a"))
         {
             // No window to show it in (#115): stderr, which the journal captures under systemd.
             fprintf(stderr, "unable to open debug log file %s\n", static_cast<const char *>(m_path.utf8_str()));
         }
+        wxFileOffset length = wxFFile::IsOpened() ? wxFFile::Length() : 0;
+        m_bytesInFile = length > 0 ? static_cast<std::uint64_t>(length) : 0;
     }
 
     m_enabled = enable;
@@ -143,9 +172,50 @@ bool DebugLog::ChangeDirLog(const wxString& newdir)
     return ok;
 }
 
+// Closes the full file and goes on in a new one named from the time now (#326). Called with the lock held.
+bool DebugLog::StartNewFileLocked(const char *reason)
+{
+    wxString oldPath = m_path;
+    wxString newPath = PathFor(wxDateTime::Now());
+    if (newPath == oldPath)
+        return false; // a second time in the same second: keep writing where we are
+
+    wxFFile::Write(wxString::Format("%s: the log continues in %s\n", reason, newPath));
+    wxFFile::Flush();
+    wxFFile::Close();
+
+    m_path = newPath;
+    m_bytesInFile = 0;
+    if (!wxFFile::Open(m_path, "a"))
+    {
+        fprintf(stderr, "unable to open debug log file %s\n", static_cast<const char *>(m_path.utf8_str()));
+        return false;
+    }
+    wxFileOffset length = wxFFile::Length();
+    m_bytesInFile = length > 0 ? static_cast<std::uint64_t>(length) : 0;
+    wxString header = wxString::Format("%s: the log continues from %s\n", reason, oldPath);
+    wxFFile::Write(header);
+    m_bytesInFile += header.length();
+    return true;
+}
+
 void DebugLog::RemoveOldFiles()
 {
     Logger::RemoveMatchingFiles("PHD2_DebugLog*.txt", RetentionPeriod);
+
+    // And the folder's size (#326): the debug and guide logs together, oldest first, never a file still open
+    wxArrayString patterns;
+    patterns.Add("PHD2_DebugLog*.txt");
+    patterns.Add("PHD2_GuideLog*.txt");
+    wxArrayString keep;
+    {
+        wxCriticalSectionLocker lock(m_criticalSection);
+        if (!m_path.IsEmpty())
+            keep.Add(wxFileName(m_path).GetFullName());
+    }
+    if (GuideLog.File().IsOpened())
+        keep.Add(wxFileName(GuideLog.File().GetName()).GetFullName());
+    Logger::CapMatchingFiles(patterns, wxULongLong(LogLimits::kMaxFolderBytes), keep);
 }
 
 wxString DebugLog::AddLine(const wxString& str)
@@ -182,20 +252,48 @@ bool DebugLog::Flush()
 
 wxString DebugLog::Write(const wxString& str)
 {
-    if (m_enabled)
+    if (!m_enabled)
+        return str;
+
+    bool startedNewFile = false;
+    bool clockJumped = false;
     {
         wxCriticalSectionLocker lock(m_criticalSection);
 
         wxDateTime now = wxDateTime::UNow();
         wxTimeSpan deltaTime = now - m_lastWriteTime;
         m_lastWriteTime = now;
+        std::int64_t elapsedNow = ElapsedMs();
+        std::int64_t steadyMs = elapsedNow - m_lastWriteElapsedMs;
+        m_lastWriteElapsedMs = elapsedNow;
+
+        // A clock set forward (NTP on a board with no real-time clock, #326): the logs named from the old clock are
+        // reopened under the right name by the app's rollover, on the main thread, after this line is written
+        clockJumped = LogLimits::ClockJumpedForward(deltaTime.GetMilliseconds().GetValue(), steadyMs);
+
+        if (wxFFile::IsOpened() && LogLimits::FileIsFull(m_bytesInFile))
+            startedNewFile = StartNewFileLocked("debug log reached its size cap");
+
         wxString outputLine = wxString::Format("%s %s %lu %s", now.Format("%H:%M:%S.%l"), deltaTime.Format("%S.%l"),
                                                (unsigned long) wxThread::GetCurrentId(), str);
 
         wxFFile::Write(outputLine);
+        m_bytesInFile += outputLine.length();
 #if defined(ALWAYS_FLUSH_DEBUGLOG)
         wxFFile::Flush();
 #endif
+    }
+
+    if (startedNewFile)
+    {
+        // Keep the folder under its cap during a long session. On the main thread, where the guide log is opened and
+        // closed, so its open file is read safely
+        wxGetApp().CallAfter([]() { Debug.RemoveOldFiles(); });
+    }
+    if (clockJumped)
+    {
+        Write("the clock jumped forward: reopening the logs under the time now\n");
+        wxGetApp().CallAfter([]() { wxGetApp().CheckLogRollover(); });
     }
 
     return str;

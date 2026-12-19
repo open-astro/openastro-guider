@@ -38,12 +38,20 @@
 
 #include "logger.h"
 
+#include <cstdint>
+
 class DebugLog : public wxFFile, public Logger
 {
     bool m_enabled;
     wxCriticalSection m_criticalSection;
     wxDateTime m_lastWriteTime;
+    std::int64_t m_lastWriteElapsedMs; // ElapsedMs() at the last write, to tell a set clock from time passing (#326)
+    std::uint64_t m_bytesInFile; // the open file's size, to start a new file past 50 MB
     wxString m_path;
+
+    static wxString PathFor(const wxDateTime& fileTime);
+    static std::int64_t ElapsedMs();
+    bool StartNewFileLocked(const char *reason);
 
 public:
     DebugLog();
@@ -60,6 +68,7 @@ public:
     bool Flush();
 
     bool ChangeDirLog(const wxString& newdir) override;
+    // Main thread only: it reads the guide log's open file, which the main thread opens and closes (#326)
     void RemoveOldFiles();
 };
 
