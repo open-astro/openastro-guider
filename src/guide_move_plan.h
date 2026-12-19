@@ -157,20 +157,27 @@ private:
 };
 
 // The shortest time between two PulseGuide-failed alerts of one mount
-constexpr int64_t PULSE_FAILED_ALERT_THROTTLE_S = 30;
+constexpr int64_t PULSE_FAILED_ALERT_THROTTLE_S = 60;
 
 // ScopeAlpaca::Guide's throttle for its "PulseGuide command to mount has failed" alert (#188), on
-// the caller's clock in seconds. The first failed pulse raises it, then at most one is raised every
-// PULSE_FAILED_ALERT_THROTTLE_S, whichever axis failed: the alert names no axis, and a mount that
-// stops taking pulses fails both axes' every frame. Only a raised alert restarts the throttle.
+// the caller's clock in seconds. The first failed pulse raises it; after that it is raised again only
+// once a pulse has gone through since the last one (PulseWentThrough) and PULSE_FAILED_ALERT_THROTTLE_S
+// have passed, whichever axis failed: the alert names no axis, and a client such as Ara pauses on every
+// alert, so a mount that keeps failing pulses alerts once (a long run of failed moves stops guiding
+// with its own alert, #213) and one that fails now and then at most once a minute. Every failed pulse
+// is still in the debug log.
 class PulseFailedAlertThrottle
 {
 public:
     // Whether to raise the alert for a pulse that failed at nowS
     bool ShouldRaise(int64_t nowS);
 
+    // A pulse went through: the next failure is news again, once the throttle time has passed
+    void PulseWentThrough() { m_wentThroughSinceRaised = true; }
+
 private:
     bool m_raised = false;
+    bool m_wentThroughSinceRaised = false;
     int64_t m_lastRaisedS = 0;
 };
 
