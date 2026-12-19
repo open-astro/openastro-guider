@@ -486,7 +486,7 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
                     break;
                 }
 
-                if (PulseWait::CompletionTimedOut((long) duration, swatch.Time()))
+                if (PulseWait::CompletionTimedOut((long) duration, swatch.Time(), callMs))
                 {
                     timeoutExceeded = true;
                     break;

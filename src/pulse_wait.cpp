@@ -29,13 +29,14 @@ long SleepBeforeFirstPollMs(long durationMs, long elapsedSinceSendMs)
     return durationMs - elapsedSinceSendMs + POLL_MARGIN_MS;
 }
 
-bool CompletionTimedOut(long durationMs, long elapsedSinceSendMs)
+bool CompletionTimedOut(long durationMs, long elapsedSinceSendMs, long callMs)
 {
     // A negative elapsed time is a step back of the clock: how long the mount has been waited on
     // is unknown, and waiting for the clock to catch up could take as long as the step.
     if (elapsedSinceSendMs < 0)
         return true;
-    return elapsedSinceSendMs > durationMs + TIMEOUT_MS;
+    long waitFromMs = callMs > durationMs ? callMs : durationMs;
+    return elapsedSinceSendMs > waitFromMs + TIMEOUT_MS;
 }
 
 long RequestTimeoutMs(long durationMs)
