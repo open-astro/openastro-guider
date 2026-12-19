@@ -514,6 +514,18 @@ set_property(TARGET test_log_limits PROPERTY FOLDER "Unit tests")
 add_test(NAME test_log_limits COMMAND test_log_limits)
 
 ############################################################################
+# test_guide_rate_probe  --  guide_rate_probe.cpp: whether ScopeAlpaca reads
+# the mount's guide rates again after a failed read. std-only.
+############################################################################
+add_executable(test_guide_rate_probe
+  ${PHD_TESTS_DIR}/equipment/test_guide_rate_probe.cpp
+  ${phd_src_dir}/guide_rate_probe.cpp
+)
+target_link_libraries(test_guide_rate_probe PRIVATE phd_test_common)
+set_property(TARGET test_guide_rate_probe PROPERTY FOLDER "Unit tests")
+add_test(NAME test_guide_rate_probe COMMAND test_guide_rate_probe)
+
+############################################################################
 # test_capture_cleanup  --  capture_cleanup.cpp: pruning of the
 # save_image_XXXXXX frames the daemon names itself (#93). std-only.
 ############################################################################

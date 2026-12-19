@@ -40,6 +40,7 @@
 # include "connect_retry.h"
 # include "alpaca_client.h"
 # include "pulse_wait.h"
+# include "guide_rate_probe.h"
 # include <wx/stopwatch.h>
 
 ScopeAlpaca::ScopeAlpaca() : m_client(nullptr), m_host(pConfig->Profile.GetString("/alpaca/host", _T("localhost")))
@@ -196,22 +197,22 @@ bool ScopeAlpaca::Connect()
             }
         }
 
-        // Check if we can get guide rates
+        // Check if we can get guide rates. Only a mount that does not implement them is never asked
+        // again: any other failure (AlpacaBridge's 0x500 when it could not read the mount's rate at its
+        // own connect) is read again by GetGuideRates, so the guide speed is not Unknown all session.
         m_canGetGuideRates = true;
         endpoint = wxString::Format("telescope/%ld/guideratedeclination", m_deviceNumber);
-        if (!m_client->GetDouble(endpoint, &dummyDouble, &errorCode))
-        {
-            Debug.Write("Alpaca Mount: cannot get guideratedeclination\n");
-            m_canGetGuideRates = false;
-        }
-        else
+        bool rateOk = m_client->GetDouble(endpoint, &dummyDouble, &errorCode);
+        if (rateOk)
         {
             endpoint = wxString::Format("telescope/%ld/guideraterightascension", m_deviceNumber);
-            if (!m_client->GetDouble(endpoint, &dummyDouble, &errorCode))
-            {
-                Debug.Write("Alpaca Mount: cannot get guideraterightascension\n");
-                m_canGetGuideRates = false;
-            }
+            rateOk = m_client->GetDouble(endpoint, &dummyDouble, &errorCode);
+        }
+        if (!rateOk)
+        {
+            m_canGetGuideRates = GuideRateProbe::KeepReading(false, errorCode);
+            Debug.Write(wxString::Format("Alpaca Mount: cannot get %s (error %ld), %s\n", endpoint, errorCode,
+                                         m_canGetGuideRates ? "will read again when needed" : "not supported"));
         }
 
         // Check if we can pulse guide
@@ -692,6 +693,7 @@ bool ScopeAlpaca::GetGuideRates(double *pRAGuideRate, double *pDecGuideRate)
         long errorCode = 0;
         if (!m_client->GetDouble(endpoint, &decRate, &errorCode))
         {
+            m_canGetGuideRates = GuideRateProbe::KeepReading(false, errorCode);
             throw ERROR_INFO("Alpaca Mount: GuideRateDec() failed, HTTP " + wxString::Format("%ld", errorCode));
         }
 
@@ -701,6 +703,7 @@ bool ScopeAlpaca::GetGuideRates(double *pRAGuideRate, double *pDecGuideRate)
         double raRate = 0.0;
         if (!m_client->GetDouble(endpoint, &raRate, &errorCode))
         {
+            m_canGetGuideRates = GuideRateProbe::KeepReading(false, errorCode);
             throw ERROR_INFO("Alpaca Mount: GuideRateRA() failed, HTTP " + wxString::Format("%ld", errorCode));
         }
 
