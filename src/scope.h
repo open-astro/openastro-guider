@@ -66,6 +66,7 @@ class Scope : public Mount
     guide_move_plan::LimitTracker m_raLimitReached;
     guide_move_plan::LimitTracker m_decLimitReached;
     guide_move_plan::LimitAlertThrottle m_limitAlertThrottle; // AlertLimitReached's, one per axis (#164)
+    guide_move_plan::DecStartReverse m_decStartReverse; // a guide start's one correction against a N/S-only mode
 
     // Calibration variables
     int m_calibrationDistance;
@@ -107,6 +108,9 @@ public:
     void DeferPulseLimitAlertCheck() override;
     DEC_GUIDE_MODE GetDecGuideMode() const;
     bool SetDecGuideMode(int decGuideMode);
+    // Let a guide start's settle make one Dec correction against a North- or South-only mode (PhdController,
+    // guide_move_plan::DecStartReverse); false ends it
+    void AllowDecStartReverse(bool allow);
 
     static wxString DecGuideModeStr(DEC_GUIDE_MODE m);
 

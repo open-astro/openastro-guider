@@ -270,6 +270,15 @@ wxString Scope::DecGuideModeStr(DEC_GUIDE_MODE m)
     }
 }
 
+void Scope::AllowDecStartReverse(bool allow)
+{
+    if (allow)
+        m_decStartReverse.Arm();
+    else
+        m_decStartReverse.Disarm();
+    Debug.Write(wxString::Format("Dec start reverse %s\n", allow ? "armed" : "disarmed"));
+}
+
 bool Scope::SetDecGuideMode(int decGuideMode)
 {
     bool bError = false;
@@ -580,6 +589,12 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
         policy.decMode = static_cast<guide_move_plan::DecMode>(m_decGuideMode.load());
         policy.maxRaMs = m_maxRaDuration;
         policy.maxDecMs = m_maxDecDuration;
+        bool wasArmed = m_decStartReverse.Armed();
+        policy.decReverseAllowed =
+            m_decStartReverse.OnGuideStep(static_cast<guide_move_plan::Dir>(direction), duration, moveOptions, policy.decMode);
+        if (wasArmed && !m_decStartReverse.Armed())
+            Debug.Write(wxString::Format("Dec start reverse ends: guide step %s, Dec guide mode %s again\n",
+                                         DirectionChar(direction), DecGuideModeStr(m_decGuideMode.load())));
         guide_move_plan::AxisPlan plan = guide_move_plan::PlanAxis(static_cast<guide_move_plan::Dir>(direction), duration,
                                                                    moveOptions, policy, m_raLimitReached, m_decLimitReached);
 
@@ -594,6 +609,9 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
 
         if (plan.zeroedByDecMode)
             Debug.Write("duration set to 0 by GuideMode\n");
+        if (plan.againstDecMode)
+            Debug.Write(wxString::Format("Dec start reverse: %s %d ms against Dec guide mode %s\n", DirectionChar(direction),
+                                         duration, DecGuideModeStr(m_decGuideMode.load())));
 
         if (plan.capped)
             Debug.Write(wxString::Format("duration set to %d by the pulse ceiling\n", duration));

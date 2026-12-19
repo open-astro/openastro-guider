@@ -20,6 +20,7 @@
 #ifndef GUIDE_MOVE_PLAN_H_INCLUDED
 #define GUIDE_MOVE_PLAN_H_INCLUDED
 
+#include <atomic>
 #include <cstdint>
 
 namespace guide_move_plan
@@ -93,6 +94,9 @@ struct AxisPolicy
     DecMode decMode = DecMode::Auto;
     int maxRaMs = 0;
     int maxDecMs = 0;
+    // a guide step against a North- or South-only mode may go (DecStartReverse): the one correction
+    // a guide start's settle allows back to the lock position
+    bool decReverseAllowed = false;
 };
 
 struct AxisPlan
@@ -100,6 +104,7 @@ struct AxisPlan
     bool refused = false; // guiding is disabled and this is not a manual move: no pulse
     int ms = 0; // the pulse to send (0: none)
     bool zeroedByDecMode = false; // the Dec guide mode zeroed it
+    bool againstDecMode = false; // a guide step the Dec guide mode would zero, let go by decReverseAllowed
     bool limited = false; // clamped to the axis's max duration or to MAX_PULSE_MS
     bool capped = false; // MAX_PULSE_MS, not the max duration, set the pulse
     bool alert = false; // raise the limit-reached alert for this axis
@@ -111,6 +116,34 @@ struct AxisPlan
 // are capped at MAX_PULSE_MS. Calibration (no bits) and manual moves pass through as asked. The
 // tracker of the move's axis is updated.
 AxisPlan PlanAxis(Dir dir, int ms, unsigned moveOptions, const AxisPolicy& policy, LimitTracker& ra, LimitTracker& dec);
+
+// The one Dec correction against a North- or South-only guide mode that a guide start allows
+// (Scope's, armed by PhdController for a guide request's settle). A one-direction mode only lets
+// the drift bring back a star that starts on the other side of the lock position: after a
+// calibration that ended there it took about 190 s on RC51 (2026-12-17), longer than the settle's
+// timeout. PHD2 already lets both directions go for a dither's settle (PhdController sets Auto);
+// at a guide start this goes one step further for a mount with large Dec backlash, where Auto would
+// let the axis ping-pong through its backlash: guide steps in the forbidden direction may go only
+// until the first guide step in the allowed direction, which says the star crossed the lock
+// position (or the drift is already on the mode's side), and then never again until the next
+// guide start. Only guide steps (ALGO_RESULT) are let go; deduced moves (a lost star) stay
+// filtered. Arm and Disarm come from the controller's thread and OnGuideStep from the mount's
+// worker, so the flag is atomic.
+class DecStartReverse
+{
+public:
+    void Arm() { m_armed = true; }
+    void Disarm() { m_armed = false; }
+    bool Armed() const { return m_armed; }
+
+    // Scope::MoveAxis's move of ms in dir with moveOptions under mode: whether it may go against
+    // the mode (AxisPolicy::decReverseAllowed). A guide step of more than 0 ms in the mode's own
+    // direction disarms it.
+    bool OnGuideStep(Dir dir, int ms, unsigned moveOptions, DecMode mode);
+
+private:
+    std::atomic<bool> m_armed { false };
+};
 
 struct BacklashPlan
 {

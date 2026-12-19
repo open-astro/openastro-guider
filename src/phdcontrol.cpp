@@ -78,6 +78,7 @@ struct ControllerState
     SettleTracker settleTracker; // the settle timeout, the in-range timer and the frame counts
     ControllerDecMode saveDecGuideMode;
     bool overrideDecGuideMode;
+    bool decStartReverse; // a guide request's settle armed the scope's DecStartReverse
     bool succeeded;
     wxString errorMsg;
 };
@@ -326,6 +327,18 @@ static bool start_guiding(void)
     return !error;
 }
 
+// A guide request's settle on a scope guided North- or South-only, with a settle time: as Dither's
+// Dec guide mode override, not for an AO or a settle by frames alone
+static bool guide_start_may_reverse_dec(void)
+{
+    if (ctrl.settleOp != OP_GUIDE || ctrl.settle.settleTimeSec == SETTLING_TIME_DISABLED)
+        return false;
+    if (!host().HasMount(ControllerMount::Primary) || host().PrimaryMountIsStepGuider())
+        return false;
+    ControllerDecMode mode = host().PrimaryScopeDecGuideMode();
+    return mode == ControllerDecMode::North || mode == ControllerDecMode::South;
+}
+
 static bool IsAoBumpInProgress()
 {
     return host().AoBumpInProgress();
@@ -361,6 +374,7 @@ void PhdController::UpdateControllerState(bool frameDropped)
             ctrl.settleTracker.ResetCounts();
             ctrl.autoFindAttemptsRemaining = 3;
             ctrl.overrideDecGuideMode = false; // guide stop/start with no dithering
+            ctrl.decStartReverse = false;
             SETSTATE(STATE_ATTEMPT_START);
             break;
 
@@ -572,6 +586,15 @@ void PhdController::UpdateControllerState(bool frameDropped)
                                              host().DecGuideModeStr(ControllerDecMode::Auto)));
                 host().SetScopeDecGuideMode(ControllerDecMode::Auto);
             }
+            if (guide_start_may_reverse_dec())
+            {
+                // the star can start on the side of the lock position a North- or South-only mode never corrects
+                // (a calibration that ended there): let one correction bring it back (guide_move_plan.h)
+                Debug.Write(wxString::Format("PhdController: one Dec correction against %s allowed for the guide settle\n",
+                                             host().DecGuideModeStr(host().PrimaryScopeDecGuideMode())));
+                host().SetScopeDecStartReverse(true);
+                ctrl.decStartReverse = true;
+            }
             ctrl.settleTracker.Begin();
             SETSTATE(STATE_SETTLE_WAIT);
             done = true;
@@ -615,6 +638,11 @@ void PhdController::UpdateControllerState(bool frameDropped)
         }
 
         case STATE_FINISH:
+            if (ctrl.decStartReverse)
+            {
+                host().SetScopeDecStartReverse(false);
+                ctrl.decStartReverse = false;
+            }
             if (ctrl.overrideDecGuideMode)
             {
                 Debug.Write(wxString::Format("PhdController: restore Dec guide mode to %s after dither\n",

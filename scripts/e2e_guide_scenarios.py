@@ -39,7 +39,7 @@ the main lane, on the plain fake (--instance, --fake-port, --work-dir):
 
 the physics lane, on a fake with a 37 deg camera, RA moving cos(Dec) as far, 800 ms of Dec backlash, a drift and
 RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_ARGS; instance and fake port + 1,
-<work-dir>/physics), one calibration for all three:
+<work-dir>/physics), one calibration for all four:
 
   truth          slew to Dec 60, guide with recalibrate true: get_calibration_data's xAngle/yAngle within 2 deg of
                  the fake's /fake/truth and xRate/yRate within 5 %
@@ -50,6 +50,9 @@ RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_AR
   clouds         /fake/clouds hides the stars for 5 frames: 5 StarLost, each "Star lost - low SNR" or "Star lost -
                  low mass" (no star found), LostLock or Guiding meanwhile, guiding not stopped, and GuideSteps
                  again from the first clear frame
+  one-way-dec    Dec guide mode South (the one correcting the fake's drift), the star moved 3 px the way only North
+                 pulses correct, guide without recalibration: Status 0 with North pulses against the mode, and no
+                 North pulse after a South one
 
 and the gear and faults lanes of scripts/e2e_equipment_scenarios.py (instance and fake port + 2 and + 3,
 <work-dir>/gear and <work-dir>/faults; see its docstring): connect side effects, the #139 latch, auto-connect and the
@@ -371,6 +374,8 @@ TRUTH_RATE_FRACTION = 0.05  # calibration rates within this fraction of the trut
 DITHER_AMOUNT = 3
 TRUE_STAR_PX = 0.75  # the true star's move within this of the lock's, after a dither settled
 CLOUD_FRAMES = 5
+ONE_WAY_START_PX = 3.0  # the star's offset on the side a one-direction Dec mode does not correct
+ONE_WAY_STEPS_AFTER = 8  # GuideSteps after the settle in which the mode's own direction must not reverse
 # a thick cloud: the guide star (40000 ADU) peaks at 0.04 ADU against the fake's 15 ADU noise, so the frame is
 # noise only. (At 1000 the star peaks at 40 ADU and is still found at SNR 9-12 on about a third of the frames,
 # which only the guider's mass-change check turns into a StarLost.)
@@ -1548,6 +1553,44 @@ def scenario_clouds(cli, fake, args):
             f"{resumed[0].get('Frame')}")
 
 
+def scenario_one_way_dec_start(cli, fake, args):
+    """A guide start with a one-direction Dec guide mode and the star on the side that mode never corrects (RC51
+    2026-12-17: North only, the calibration ended 2.8 px on the South side, and the star sat there until the drift
+    brought it back 190 s later, past the settle's timeout). The mode is the one that corrects the fake's Dec drift,
+    as the Guiding Assistant picks it (the drift moves the star North on the sensor: South only), and the star is
+    moved ONE_WAY_START_PX the other way, where only North pulses bring it back. The guide request (no
+    recalibration) must settle with Status 0, sending North pulses against the mode, and once a South pulse has
+    gone no North pulse may follow (one correction, no ping-pong through the backlash). The mode is back to Auto
+    after."""
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the one-direction start")
+    truth = fake.truth()
+    expect(truth["drift_px_per_min"]["dec"] > 0, f"the physics fake's Dec drift is not North: {truth}")
+    cli.call("set_dec_guide_mode", {"mode": "South"})
+    expect(cli.call("get_dec_guide_mode") == "South", "Dec guide mode is not South")
+    try:
+        yc, ys = math.cos(math.radians(truth["y_angle_deg"])), math.sin(math.radians(truth["y_angle_deg"]))
+        # a North pulse moves the star towards yAngle, so the star moved away from it needs North pulses
+        fake.request("PUT", "/fake/shift", {"dx": -ONE_WAY_START_PX * yc, "dy": -ONE_WAY_START_PX * ys})
+        start = cli.mark()
+        expect(cli.call("guide", {"settle": SETTLE, "recalibrate": False}) == 0, "guide did not return 0")
+        done = cli.wait_events(start, "SettleDone", timeout=SETTLE["timeout"] + 30, abort_on=GUIDE_FAILURES)[0]
+        expect(done.get("Status") == 0, f"SettleDone {strip(done)}, expected Status 0: the star on the side a South-only "
+                                         f"mode does not correct was not brought back")
+        after = cli.events_since(start).index(done) + start + 1
+        cli.wait_events(after, "GuideStep", count=ONE_WAY_STEPS_AFTER, timeout=60, abort_on=GUIDE_FAILURES)
+        steps = [e for e in cli.events_since(start) if e["Event"] == "GuideStep"]
+        dirs = [e.get("DECDirection") for e in steps if e.get("DECDuration", 0) > 0]
+        expect("North" in dirs, f"no North pulse against the South-only mode: Dec pulses {dirs}")
+        if "South" in dirs:
+            later = dirs[dirs.index("South"):]
+            expect("North" not in later, f"a North pulse after a South one (ping-pong): Dec pulses {dirs}")
+        north = dirs.count("North")
+        return (f"star {ONE_WAY_START_PX} px on the North-pulse side, settled in {done.get('TotalFrames')} frames; "
+                f"Dec pulses {' '.join(d[0] for d in dirs)} ({north} against the mode)")
+    finally:
+        cli.call("set_dec_guide_mode", {"mode": "Auto"})
+
+
 def run_smoke(args, fake, work):
     cmd = [sys.executable, os.path.join(REPO, "scripts", "phd2_rpc_smoke.py"), "--port", str(args.rpc_port),
            "--timeout", "30", "--calibration-timeout", str(args.calibration_timeout),
@@ -1625,6 +1668,8 @@ def lane_steps(lane, step, cli, fake, args, ctx):
             lambda: scenario_calibration_truth(cli, fake, args)):
         step(f"dither {DITHER_AMOUNT} px and settle", lambda: scenario_dither_and_settle(cli, fake, args))
         step(f"clouds for {CLOUD_FRAMES} frames while guiding", lambda: scenario_clouds(cli, fake, args))
+        step("a one-direction Dec start on the wrong side settles",
+             lambda: scenario_one_way_dec_start(cli, fake, args))
 
 
 def run_lane(lane, args, work, t0):

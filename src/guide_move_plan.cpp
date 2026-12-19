@@ -98,11 +98,21 @@ AxisPlan PlanAxis(Dir dir, int ms, unsigned moveOptions, const AxisPolicy& polic
     {
     case Dir::North:
     case Dir::South:
-        if (policy.decMode == DecMode::None || (dir == Dir::South && policy.decMode == DecMode::North) ||
-            (dir == Dir::North && policy.decMode == DecMode::South))
+        if (policy.decMode == DecMode::None)
         {
             plan.ms = 0;
             plan.zeroedByDecMode = true;
+        }
+        else if ((dir == Dir::South && policy.decMode == DecMode::North) ||
+                 (dir == Dir::North && policy.decMode == DecMode::South))
+        {
+            if (policy.decReverseAllowed && (moveOptions & ALGO_RESULT) != 0)
+                plan.againstDecMode = true;
+            else
+            {
+                plan.ms = 0;
+                plan.zeroedByDecMode = true;
+            }
         }
         LimitAxis(dir, policy.maxDecMs, plan, dec);
         break;
@@ -117,6 +127,27 @@ AxisPlan PlanAxis(Dir dir, int ms, unsigned moveOptions, const AxisPolicy& polic
     }
 
     return plan;
+}
+
+bool DecStartReverse::OnGuideStep(Dir dir, int ms, unsigned moveOptions, DecMode mode)
+{
+    if (!m_armed || (moveOptions & ALGO_RESULT) == 0 || ms <= 0)
+        return false;
+
+    Dir allowed;
+    if (mode == DecMode::North)
+        allowed = Dir::North;
+    else if (mode == DecMode::South)
+        allowed = Dir::South;
+    else
+        return false; // Auto lets both go and None neither: nothing to allow
+
+    if (dir == allowed)
+    {
+        m_armed = false; // the star is on the mode's side: back to one direction for good
+        return false;
+    }
+    return dir == Dir::North || dir == Dir::South;
 }
 
 BacklashPlan PlanBacklashComp(unsigned moveOptions, bool enabled, int pulseWidthMs, DecMode decMode, double yDistance,
