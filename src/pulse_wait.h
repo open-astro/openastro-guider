@@ -21,9 +21,12 @@ namespace PulseWait
 long SleepBeforeFirstPollMs(long durationMs, long elapsedSinceSendMs);
 
 // Whether a mount that still reports IsPulseGuiding has been waited on long
-// enough: more than 2 s past the end of the pulse, or a negative elapsed time
-// (the clock stepped back, so the wait can no longer be measured).
-bool CompletionTimedOut(long durationMs, long elapsedSinceSendMs);
+// enough: more than 2 s past the end of the pulse or past the PulseGuide reply,
+// whichever came later, or a negative elapsed time (the clock stepped back, so
+// the wait can no longer be measured). callMs is how long the request took; a
+// mount that held it past the end of the pulse gets its 2 s from the reply, not
+// from a pulse end that was already behind it (dither pulses held 2-6 s on RC51).
+bool CompletionTimedOut(long durationMs, long elapsedSinceSendMs, long callMs = 0);
 
 // The PulseGuide request's own timeout (#294): the pulse plus 10 s, and at least 15 s, so a mount
 // that blocks for the whole pulse is waited for, while one that holds the request fails the move

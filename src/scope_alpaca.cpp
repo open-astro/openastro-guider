@@ -460,10 +460,12 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
                 throw ERROR_INFO("Alpaca Mount: thread terminate requested");
         }
 
-        if (IsGuiding())
+        // The wait for the pulse to end writes one summary line, not five lines per 20 ms poll (#326): its
+        // requests are quiet, and their failures are still logged
+        AlpacaClient::QuietRequests quietPolls;
+        int polls = 1;
+        if (IsGuiding(false))
         {
-            Debug.Write("scope still moving after pulse duration time elapsed\n");
-
             // try waiting a little longer. If scope does not stop moving after 2 seconds, bail out with an error
             bool timeoutExceeded = false;
 
@@ -476,22 +478,25 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
 
                 CheckSlewing(&result);
 
-                if (!IsGuiding())
+                ++polls;
+                if (!IsGuiding(false))
                 {
-                    Debug.Write(wxString::Format("scope move finished after %ld + %ld ms\n", (long) duration,
-                                                 swatch.Time() - (long) duration));
+                    Debug.Write(wxString::Format("scope move finished after %ld + %ld ms, %d polls\n", (long) duration,
+                                                 swatch.Time() - (long) duration, polls));
                     break;
                 }
 
-                if (PulseWait::CompletionTimedOut((long) duration, swatch.Time()))
+                if (PulseWait::CompletionTimedOut((long) duration, swatch.Time(), callMs))
                 {
                     timeoutExceeded = true;
                     break;
                 }
             }
 
-            if (timeoutExceeded && IsGuiding())
+            if (timeoutExceeded && IsGuiding(false))
             {
+                Debug.Write(wxString::Format("scope still moving %ld ms after a %ld ms pulse, %d polls\n",
+                                             swatch.Time() - (long) duration, (long) duration, polls + 1));
                 throw ERROR_INFO("timeout exceeded waiting for guiding pulse to complete");
             }
         }
@@ -504,15 +509,22 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
         {
             result = MOVE_ERROR;
 
-            // At most one alert every 30 s, not one per failed pulse (guide_move_plan.h, #188)
-            if (!WorkerThread::InterruptRequested() && m_pulseFailedAlertThrottle.ShouldRaise(guide_move_plan::AlertClockS()))
+            // Once, then again only after a pulse went through and a minute passed (guide_move_plan.h, #188)
+            if (!WorkerThread::InterruptRequested())
             {
-                pFrame->SuppressibleAlert(PulseGuideFailedAlertEnabledKey(),
-                                          _("PulseGuide command to mount has failed - guiding is likely to be ineffective."),
-                                          SuppressPulseGuideFailedAlert, 0);
+                if (m_pulseFailedAlertThrottle.ShouldRaise(guide_move_plan::AlertClockS()))
+                    pFrame->SuppressibleAlert(
+                        PulseGuideFailedAlertEnabledKey(),
+                        _("PulseGuide command to mount has failed - guiding is likely to be ineffective."),
+                        SuppressPulseGuideFailedAlert, 0);
+                else
+                    Debug.Write("PulseGuide failed, alert already raised\n");
             }
         }
     }
+
+    if (result == MOVE_OK)
+        m_pulseFailedAlertThrottle.PulseWentThrough();
 
     if (result == MOVE_ERROR_SLEWING)
     {
@@ -523,7 +535,7 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
     return result;
 }
 
-bool ScopeAlpaca::IsGuiding()
+bool ScopeAlpaca::IsGuiding(bool log)
 {
     bool bReturn = true;
 
@@ -553,7 +565,8 @@ bool ScopeAlpaca::IsGuiding()
         bReturn = false;
     }
 
-    Debug.Write(wxString::Format("IsGuiding returns %d\n", bReturn));
+    if (log)
+        Debug.Write(wxString::Format("IsGuiding returns %d\n", bReturn));
 
     return bReturn;
 }

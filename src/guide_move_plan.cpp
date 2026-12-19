@@ -193,11 +193,13 @@ bool LimitAlertThrottle::ShouldRaise(Axis axis, int64_t nowS, int64_t deferredUn
 
 bool PulseFailedAlertThrottle::ShouldRaise(int64_t nowS)
 {
-    // One alert per failed pulse, two a frame when both axes correct, flooded the client (#188)
-    if (m_raised && nowS < m_lastRaisedS + PULSE_FAILED_ALERT_THROTTLE_S)
+    // One alert per failed pulse, two a frame when both axes correct, flooded the client (#188), and
+    // so did one every 30 s while the pulses kept failing: Ara pauses imaging on each
+    if (m_raised && !(m_wentThroughSinceRaised && nowS >= m_lastRaisedS + PULSE_FAILED_ALERT_THROTTLE_S))
         return false;
 
     m_raised = true;
+    m_wentThroughSinceRaised = false;
     m_lastRaisedS = nowS;
     return true;
 }

@@ -55,6 +55,7 @@ private:
     std::stringstream m_response;
     wxMutex m_mutex;
     bool m_logRequests = true;
+    static thread_local bool t_quietRequests; // QuietRequests
     int m_getAttempts = 3;
     long m_timeoutMs = 30000; // the whole request's curl timeout (SetTimeoutMs); AlpacaRequestLimits restores it
 
@@ -95,6 +96,19 @@ public:
     void SetLogRequests(bool log);
     // GET attempts when the server drops the connection (default 3)
     void SetGetAttempts(int attempts);
+
+    // While one is alive, the GETs made on its thread write no request line, on every client (#326):
+    // a poll loop writes one summary line instead. Failures are still logged.
+    class QuietRequests
+    {
+        bool m_prev;
+
+    public:
+        QuietRequests();
+        ~QuietRequests();
+        QuietRequests(const QuietRequests&) = delete;
+        QuietRequests& operator=(const QuietRequests&) = delete;
+    };
 };
 
 #endif // ALPACA_CLIENT_H

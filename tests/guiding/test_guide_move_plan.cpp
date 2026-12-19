@@ -779,24 +779,39 @@ TEST(PulseFailedAlertThrottle, FirstFailedPulseRaisesTheAlert)
     EXPECT_TRUE(throttle.ShouldRaise(1000));
 }
 
-TEST(PulseFailedAlertThrottle, BothAxesFailingEveryFrameRaiseOneAlertEveryThirtySeconds)
+TEST(PulseFailedAlertThrottle, PulsesThatKeepFailingRaiseOneAlert)
 {
     // A mount that stops taking pulses: an RA and a Dec pulse fail every 2 s frame. Each failed
-    // pulse used to raise its own alert, 12 for 6 frames
+    // pulse used to raise its own alert, 12 for 6 frames, and then one every 30 s did (about 30 on
+    // the rig in one night); Ara pauses imaging on each
     PulseFailedAlertThrottle throttle;
     int raised = 0;
-    for (int64_t t = 1000; t < 1000 + 3 * PULSE_FAILED_ALERT_THROTTLE_S; t += 2)
+    for (int64_t t = 1000; t < 1000 + 10 * PULSE_FAILED_ALERT_THROTTLE_S; t += 2)
     {
         raised += throttle.ShouldRaise(t) ? 1 : 0; // RA
         raised += throttle.ShouldRaise(t) ? 1 : 0; // Dec
     }
+    EXPECT_EQ(raised, 1);
+}
+
+TEST(PulseFailedAlertThrottle, FailingNowAndThenRaisesAtMostOneAlertAMinute)
+{
+    // Every other pulse fails: one alert per PULSE_FAILED_ALERT_THROTTLE_S, not one per failure
+    PulseFailedAlertThrottle throttle;
+    int raised = 0;
+    for (int64_t t = 1000; t < 1000 + 3 * PULSE_FAILED_ALERT_THROTTLE_S; t += 2)
+    {
+        raised += throttle.ShouldRaise(t) ? 1 : 0;
+        throttle.PulseWentThrough();
+    }
     EXPECT_EQ(raised, 3);
 }
 
-TEST(PulseFailedAlertThrottle, HeldForThirtySecondsFromTheRaisedAlert)
+TEST(PulseFailedAlertThrottle, HeldForTheThrottleTimeAfterAPulseWentThrough)
 {
     PulseFailedAlertThrottle throttle;
     ASSERT_TRUE(throttle.ShouldRaise(1000));
+    throttle.PulseWentThrough();
     EXPECT_FALSE(throttle.ShouldRaise(1000));
     for (int64_t t = 1001; t < 1000 + PULSE_FAILED_ALERT_THROTTLE_S; ++t)
         EXPECT_FALSE(throttle.ShouldRaise(t)) << "t=" << t;
@@ -804,11 +819,22 @@ TEST(PulseFailedAlertThrottle, HeldForThirtySecondsFromTheRaisedAlert)
     EXPECT_FALSE(throttle.ShouldRaise(1001 + PULSE_FAILED_ALERT_THROTTLE_S));
 }
 
-TEST(PulseFailedAlertThrottle, FailureAfterAQuietSpellIsRaisedAtOnce)
+TEST(PulseFailedAlertThrottle, NotRaisedAgainUntilAPulseWentThrough)
 {
-    // Pulses failed, then went through for a while; the next failure is past the 30 s
+    // However long the pulses keep failing, only a pulse that went through re-arms the alert
     PulseFailedAlertThrottle throttle;
     ASSERT_TRUE(throttle.ShouldRaise(1000));
+    EXPECT_FALSE(throttle.ShouldRaise(1000 + 100 * PULSE_FAILED_ALERT_THROTTLE_S));
+    throttle.PulseWentThrough();
+    EXPECT_TRUE(throttle.ShouldRaise(1001 + 100 * PULSE_FAILED_ALERT_THROTTLE_S));
+}
+
+TEST(PulseFailedAlertThrottle, FailureAfterAQuietSpellIsRaisedAtOnce)
+{
+    // Pulses failed, then went through for a while; the next failure is past the throttle time
+    PulseFailedAlertThrottle throttle;
+    ASSERT_TRUE(throttle.ShouldRaise(1000));
+    throttle.PulseWentThrough();
     EXPECT_TRUE(throttle.ShouldRaise(1300));
 }
 
