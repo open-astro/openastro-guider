@@ -37,6 +37,9 @@
 #include "logger.h"
 #include <wx/dir.h>
 #include <wx/filefn.h>
+#include <wx/filename.h>
+
+#include "log_limits.h"
 
 Logger::Logger()
 {
@@ -163,6 +166,45 @@ void Logger::RemoveMatchingFiles(const wxString& filePattern, int DaysOld)
 
     if (hitCount > 0)
         Debug.Write(wxString::Format("Removed %d files of pattern: %s\n", hitCount, filePattern));
+}
+
+void Logger::CapMatchingFiles(const wxArrayString& filePatterns, wxULongLong maxTotalBytes, const wxArrayString& keep)
+{
+    wxString dir = GetLogDir();
+    std::vector<LogLimits::LogFile> files;
+    for (const wxString& pattern : filePatterns)
+    {
+        wxArrayString results;
+        wxDir::GetAllFiles(dir, &results, pattern, wxDIR_FILES);
+        for (const wxString& path : results)
+        {
+            wxFileName fn(path);
+            wxULongLong size = fn.GetSize();
+            if (size == wxInvalidSize)
+                continue;
+            files.push_back({ std::string(fn.GetFullName().utf8_str()), size.GetValue(),
+                              static_cast<std::int64_t>(wxFileModificationTime(path)) });
+        }
+    }
+
+    std::vector<std::string> keepNames;
+    for (const wxString& name : keep)
+        keepNames.push_back(std::string(name.utf8_str()));
+
+    std::vector<std::string> remove = LogLimits::FilesOverCap(files, maxTotalBytes.GetValue(), keepNames);
+    int removed = 0;
+    for (const std::string& name : remove)
+    {
+        wxString path = dir + PATHSEPSTR + wxString::FromUTF8(name.c_str());
+        if (wxRemoveFile(path))
+            ++removed;
+        else
+            Debug.Write(wxString::Format("Error removing log file %s to keep the log folder under its size cap\n", path));
+    }
+
+    if (removed > 0)
+        Debug.Write(wxString::Format("Removed %d old log files to keep the log folder under %llu MB\n", removed,
+                                     (unsigned long long) (maxTotalBytes.GetValue() / (1024 * 1024))));
 }
 
 // Same as RemoveMatchingFiles but this applies to subdirectories in

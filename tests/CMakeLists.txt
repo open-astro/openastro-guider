@@ -501,6 +501,19 @@ set_property(TARGET test_pulse_wait PROPERTY FOLDER "Unit tests")
 add_test(NAME test_pulse_wait COMMAND test_pulse_wait)
 
 ############################################################################
+# test_log_limits  --  log_limits.cpp: when the debug log starts a new file
+# (size cap, clock set forward) and which old logs go when the log folder is
+# over its size cap (#326). std-only.
+############################################################################
+add_executable(test_log_limits
+  ${PHD_TESTS_DIR}/logging/test_log_limits.cpp
+  ${phd_src_dir}/log_limits.cpp
+)
+target_link_libraries(test_log_limits PRIVATE phd_test_common)
+set_property(TARGET test_log_limits PROPERTY FOLDER "Unit tests")
+add_test(NAME test_log_limits COMMAND test_log_limits)
+
+############################################################################
 # test_capture_cleanup  --  capture_cleanup.cpp: pruning of the
 # save_image_XXXXXX frames the daemon names itself (#93). std-only.
 ############################################################################
