@@ -1,17 +1,18 @@
 ---
-description: Bump version.md, close out CHANGELOG Unreleased into a numbered version, and commit the release
-allowed-tools: Bash, Read, Edit, AskUserQuestion
+description: Bump version.md, close out CHANGELOG Unreleased into a numbered version, write the release notes, and commit the release
+allowed-tools: Bash, Read, Edit, Write, AskUserQuestion
 ---
 
 Cut a release: ask the user for the semver bump type, update `version.md`,
 rename `## [Unreleased]` in `CHANGELOG.md` to the new `## [<version>] - <date>`
 heading, gather commit references since the last versioned release, drop in a
-fresh empty `## [Unreleased]` for future `/commit` calls, and commit. Push and
-tag are user actions, not this skill's.
+fresh empty `## [Unreleased]` for future `/commit` calls, write the plain-language
+notes in `docs/releases/<version>.md`, and commit. Push and tag are user actions,
+not this skill's. A pushed tag publishes the package: `docs/RELEASES.md`.
 
 ## Steps
 
-1. **Sanity-check the working tree.** Run `git status`. If there are unstaged or uncommitted changes, refuse to proceed and ask the user to commit them with `/commit` first. Release commits should contain only the version bump and CHANGELOG closeout — nothing else.
+1. **Sanity-check the working tree.** Run `git status`. If there are unstaged or uncommitted changes, refuse to proceed and ask the user to commit them with `/commit` first. Release commits should contain only the version bump, the CHANGELOG closeout and the release notes — nothing else.
 
 2. **Read the current version** from `version.md`. The file format is:
    ```text
@@ -35,6 +36,8 @@ tag are user actions, not this skill's.
    - minor: bump the second component, reset the third to 0
    - major: bump the first component, reset the second and third to 0
 
+   The result is a plain `X.Y.Z`; the Release workflow refuses anything else. Create the branch `release/<new-version>` from the latest `main` and work there.
+
 6. **Gather commit references** for the release. Find the previous release boundary — preferably via the latest semver tag (`git describe --tags --abbrev=0 --match='v[0-9]*' 2>/dev/null`), and if no tag is found fall back to scanning `CHANGELOG.md` for the previous versioned section's commit references and picking up from the most recent one. Run `git log --oneline <prev>..HEAD` to collect everything since. Format as a `### Commit References` block using the same style as existing versioned entries:
    ```text
    - `<short-hash>` - <commit subject>
@@ -52,9 +55,11 @@ tag are user actions, not this skill's.
      ```
      (heading + blank line; no subsections until /commit adds them).
 
-9. **Stage both files explicitly** — `git add version.md CHANGELOG.md`. Do not use `git add -A` or `git add .`.
+9. **Write `docs/releases/<new-version>.md`**, the text of the GitHub Release. Short, plain language, for people who use the guider: what they must know before they upgrade, what was removed and what to do instead, what is better, how to install. Leave out internal work. Don't claim testing you can't point to. The Release workflow fails without this file.
 
-10. **Create the release commit** with a HEREDOC message:
+10. **Stage the three files explicitly** — `git add version.md CHANGELOG.md docs/releases/<new-version>.md`. Do not use `git add -A` or `git add .`.
+
+11. **Create the release commit** with a HEREDOC message:
     ```text
     Release <new-version>
 
@@ -62,9 +67,10 @@ tag are user actions, not this skill's.
     ```
     Do not use `--no-verify`. Do not amend prior commits.
 
-11. **Verify** with `git log -1 --stat`. Then remind the user of the typical follow-ups they may want to run themselves:
-    - Tag: `git tag v<new-version>`
-    - Push: `git push && git push --tags`
+12. **Verify** with `git log -1 --stat`. Then remind the user of the follow-ups, in this order (`docs/RELEASES.md` has the details):
+    - Push the branch and do a dry run: `gh workflow run release.yml --ref release/<new-version>`
+    - Open the pull request and merge it
+    - Tag the merge commit, not the release commit, and push the tag: `git tag v<new-version> <merge commit> && git push origin v<new-version>`
 
 ## Don't
 
