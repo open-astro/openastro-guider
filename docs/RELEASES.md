@@ -38,9 +38,14 @@ publishes it. There are no beta releases.
 
 5. Watch the run: `gh run list --workflow release.yml`.
 
-A fix for an older version is tagged on its own branch, `stable/X.Y`. Every
-other tag must be on `main`. The workflow refuses a tag that is anywhere else,
-that does not match `version.md`, or that has no notes.
+When `main` already holds work for the next version, a fix for the newest release
+is tagged on its own branch, `stable/X.Y`. Every other tag must be on `main`. The
+workflow refuses a tag that is anywhere else, that does not match `version.md`, or
+that has no notes.
+
+**A fix for an older version is not published.** Apt takes only a version that is
+newer than everything it has: once 3.2.0 is out, it ignores a tag `v3.1.1`, and no
+run fails. Put the fix into the next version instead.
 
 ## What the apt repository looks for
 
@@ -48,6 +53,8 @@ It releases a tag only when all of this holds. Do not change one of these here
 without changing it there (`build_debs.sh` in open-astro/apt-openastro-net):
 
 - The tag is exactly `vX.Y.Z`, and `version.md` of that commit says `X.Y.Z`.
+- The version is newer than every version of the guider that is on apt or was taken
+  off it.
 - The commit is on `main` or on `stable/X.Y`.
 - The job called "Build the package and install it on a clean Debian" of the
   Release workflow passed for that tag and commit.
