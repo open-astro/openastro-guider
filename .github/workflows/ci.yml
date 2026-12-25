@@ -317,6 +317,7 @@ jobs:
             run_deb.sh
             scripts/check_no_gui_libs.sh
             scripts/check_no_gui_classes.sh
+            scripts/try-package.sh
             debian/openastro-guider.postinst
             debian/openastro-guider.postrm
             debian/openastro-guider.prerm

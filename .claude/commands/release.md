@@ -8,7 +8,7 @@ rename `## [Unreleased]` in `CHANGELOG.md` to the new `## [<version>] - <date>`
 heading, gather commit references since the last versioned release, drop in a
 fresh empty `## [Unreleased]` for future `/commit` calls, write the plain-language
 notes in `docs/releases/<version>.md`, and commit. Push and tag are user actions,
-not this skill's. A pushed tag publishes the package: `docs/RELEASES.md`.
+not this skill's. A pushed tag publishes the package on apt: `docs/RELEASES.md`.
 
 ## Steps
 
@@ -55,7 +55,7 @@ not this skill's. A pushed tag publishes the package: `docs/RELEASES.md`.
      ```
      (heading + blank line; no subsections until /commit adds them).
 
-9. **Write `docs/releases/<new-version>.md`**, the text of the GitHub Release. Short, plain language, for people who use the guider: what they must know before they upgrade, what was removed and what to do instead, what is better, how to install. Leave out internal work. Don't claim testing you can't point to. The Release workflow fails without this file.
+9. **Write `docs/releases/<new-version>.md`**, the release notes. Short, plain language, for people who use the guider: what they must know before they upgrade, what was removed and what to do instead, what is better, how to install. Leave out internal work. Don't claim testing you can't point to. The Release workflow fails without this file.
 
 10. **Stage the three files explicitly** — `git add version.md CHANGELOG.md docs/releases/<new-version>.md`. Do not use `git add -A` or `git add .`.
 
