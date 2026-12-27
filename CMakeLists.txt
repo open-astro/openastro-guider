@@ -206,6 +206,8 @@ set(cam_SRC
   ${phd_src_dir}/alpaca_gain.h
   ${phd_src_dir}/alpaca_poll.cpp
   ${phd_src_dir}/alpaca_poll.h
+  ${phd_src_dir}/exposure_abort.cpp
+  ${phd_src_dir}/exposure_abort.h
   ${phd_src_dir}/variable_delay.cpp
   ${phd_src_dir}/variable_delay.h
   ${phd_src_dir}/exposure_choice.cpp

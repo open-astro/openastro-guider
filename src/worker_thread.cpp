@@ -35,6 +35,8 @@
 
 #include "phd.h"
 
+thread_local const std::atomic<unsigned int> *WorkerThread::s_interruptSource = nullptr;
+
 WorkerThread::WorkerThread(MyFrame *pFrame)
     : wxThread(wxTHREAD_JOINABLE), m_interruptRequested(0), m_killable(true), m_skipSendExposeComplete(false)
 {
@@ -113,14 +115,13 @@ unsigned int WorkerThread::MilliSleep(int ms, unsigned int checkInterrupts)
         return WorkerThread::InterruptRequested() & checkInterrupts;
     }
 
-    WorkerThread *thr = WorkerThread::This();
     wxStopWatch swatch;
 
     long elapsed = 0;
     do
     {
         wxMilliSleep(wxMin((long) ms - elapsed, (long) MAX_SLEEP));
-        unsigned int val = thr ? (thr->m_interruptRequested & checkInterrupts) : 0;
+        unsigned int val = WorkerThread::InterruptRequested() & checkInterrupts;
         if (val)
             return val;
         elapsed = swatch.Time();

@@ -415,6 +415,18 @@ set_property(TARGET test_alpaca_poll PROPERTY FOLDER "Unit tests")
 add_test(NAME test_alpaca_poll COMMAND test_alpaca_poll)
 
 ############################################################################
+# test_exposure_abort  --  exposure_abort.cpp: how a running exposure ends
+# on a stop, a shutdown and cancel_dark_build (openastro-ara#2321). std-only.
+############################################################################
+add_executable(test_exposure_abort
+  ${PHD_TESTS_DIR}/camera/test_exposure_abort.cpp
+  ${phd_src_dir}/exposure_abort.cpp
+)
+target_link_libraries(test_exposure_abort PRIVATE phd_test_common)
+set_property(TARGET test_exposure_abort PROPERTY FOLDER "Unit tests")
+add_test(NAME test_exposure_abort COMMAND test_exposure_abort)
+
+############################################################################
 # test_alpaca_errors  --  alpaca_errors.cpp: which Alpaca capture errors
 # disconnect the camera with reconnect (1031 at once, 1280 three in a row)
 # and reading an Alpaca error out of a JSON response (#103). std-only.
