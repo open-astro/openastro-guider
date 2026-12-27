@@ -265,7 +265,8 @@ ARA call sites: none (the web app is an alternative client; ARA supersedes it on
   `rebuild_defect_map`), the profile switches (`set_profile`, `set_profile_by_name`,
   `delete_profile`), the camera setters the capture reads (`set_exposure`, `set_camera_gain`,
   `set_camera_timeout`, `set_use_subframes`, `set_camera_saturation`, `set_cooler_state`,
-  `set_cooler_setpoint`) and `shutdown` are rejected with "dark-frame capture in progress";
+  `set_cooler_setpoint`) and `shutdown` are rejected with "dark-frame capture in progress"
+  (`cancel_dark_build` ends the build, see 2026-12-26);
   the Gear dialog's camera connect, disconnect, setup and selection refuse the same way, and a camera
   auto-reconnect that a capture error raises mid-frame (the capture timeout, or an Alpaca camera reporting
   not connected or failing acquisitions, #103) runs once the build has ended and starts no exposure.
@@ -1436,3 +1437,37 @@ this one.
 
 ARA: no code change. Ara's PHD2 client (`PHD2Guider.ProcessEvent`) has no `GuideParamChange` case,
 so the event is dropped.
+
+## 2026-12-26 — `cancel_dark_build` (openastro-ara#2321)
+
+- `cancel_dark_build` {} → { `cancelling` (bool) }: stops the `build_dark_library` or
+  `build_defect_map_darks` in progress. `true` when one was running (also for a second cancel while it
+  ends), `false` when none was. Never an error, and never refused: not during a build, not under a
+  `set_pa_session` lease. It answers at once, before the build has ended.
+
+After `cancelling: true` the build always fails and never completes:
+
+- The running exposure is aborted (Alpaca `AbortExposure`, else `StopExposure`), and the build ends when
+  the image arrives or 3 s after the abort, as `stop_capture` does. A camera that has neither, or whose abort
+  fails, finishes its exposure first, up to the exposure's own length. No new exposure starts.
+- The build's call (`async: false`) returns error 1 `dark build cancelled`. `DarkLibraryBuildFailed` /
+  `DefectMapBuildFailed` carry the same `error`, for either kind of build, with
+  `partial_groups_completed` / `partial_frames_completed` as before. The text is part of the contract. It is
+  the same when the camera faults while the cancel is under way; `EquipmentDisconnected`, its `Alert` and the
+  reconnect after the build still come.
+- `get_dark_build_progress` reads `active: true` until the build has ended, then idle. A client waits for that,
+  the event or the call's error before it starts a capture: until then captures are refused with
+  "dark-frame capture in progress".
+- The frames so far are thrown away. The saved and the loaded dark library and defect map, and the auto-load
+  flags, are what they were before the build, with `clear_existing` too. So are the exposure, gain, binning
+  and subframe settings, and the shutter is open again.
+- A client that disconnects changes nothing: a build goes on without the client that asked for it, and any
+  client can cancel it; a cancel stands when the client that sent it leaves.
+- Two requests sent on one connection in a single write run one after the other, so a cancel sent together
+  with an `async: false` build is read only when that build has ended (`cancelling: false`). Send it once the
+  build runs, or use `async: true`.
+
+`build_dark_library` changed with it: the loaded darks are replaced only once every new dark is captured, so a
+build that fails for any reason leaves them loaded. With `clear_existing` they used to go at the start.
+
+ARA call sites: the cancel of the dark builds (openastro-ara#2321).

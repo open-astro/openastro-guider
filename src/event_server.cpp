@@ -59,6 +59,7 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <sstream>
 #include <thread>
 #include <string.h>
@@ -1031,15 +1032,27 @@ static struct DarkBuildProgress
     int exposure_ms = 0;
     int frame = 0; // 1-based frame within the current exposure
     int frame_count = 0;
+    int frames_done = 0; // frames of the current exposure captured so far
     // Event-name prefix for the ARA-integration build events ("DarkLibrary" or
     // "DefectMap"); set by the owning RPC handler so the shared capture helper
     // emits <artifact>FrameComplete without knowing which build it serves.
     wxString artifact;
 } s_darkBuild;
 
+// cancel_dark_build (openastro-ara#2321): WorkerThread::INT_CANCEL from the cancel until the build has ended. The
+// main thread writes it, the capture thread reads it through WorkerThread::InterruptSource.
+static std::atomic<unsigned int> s_darkBuildInterrupt(0);
+// The error of a cancelled build. Ara compares it: do not change the text.
+static const char DARK_BUILD_CANCELLED[] = "dark build cancelled";
+
 bool DarkBuildActive()
 {
     return s_darkBuild.active;
+}
+
+static bool dark_build_cancelled()
+{
+    return s_darkBuildInterrupt.load() != 0;
 }
 
 bool PaSessionActive()
@@ -1057,10 +1070,11 @@ void DeferCameraReconnectUntilDarkBuildEnds()
     s_reconnectDeferredForDarkBuild = true;
 }
 
-// Ends a dark-library or defect-map build: clears the progress and runs a reconnect the build deferred.
+// Ends a dark-library or defect-map build: clears the progress and a cancel, and runs a reconnect the build deferred.
 static void end_dark_build()
 {
     s_darkBuild = DarkBuildProgress();
+    s_darkBuildInterrupt = 0;
     if (s_reconnectDeferredForDarkBuild)
     {
         s_reconnectDeferredForDarkBuild = false;
@@ -3656,10 +3670,11 @@ static bool IsValidBinning(GuideCamera *camera, int binning, wxString *message)
 // the Yield between frames already does, so the servers answer within
 // milliseconds for the whole build. GuideCamera::Capture runs off the main
 // thread in normal guiding (the worker thread); WorkerThread::MilliSleep and
-// InterruptRequested treat a thread that is not the worker as uninterruptible,
-// and MyFrame::Alert and the camera's DisconnectWithAlert post events when
-// they are not on the main thread. The RPCs the pump could let in are guarded
-// by VERIFY_NO_DARK_BUILD (capture starters, profile switches, shutdown).
+// InterruptRequested read s_darkBuildInterrupt here, so cancel_dark_build ends
+// the exposure (CameraAlpaca::Capture), and MyFrame::Alert and the camera's
+// DisconnectWithAlert post events when they are not on the main thread. The
+// RPCs the pump could let in are guarded by VERIFY_NO_DARK_BUILD (capture
+// starters, profile switches, shutdown).
 static bool capture_dark_frame_pumping_events(usImage& frame, const CaptureParams& captureParams)
 {
     std::atomic<bool> done(false);
@@ -3667,6 +3682,7 @@ static bool capture_dark_frame_pumping_events(usImage& frame, const CaptureParam
     std::thread capture(
         [&]()
         {
+            WorkerThread::InterruptSource interruptSource(s_darkBuildInterrupt);
             // The camera code throws wxString through ERROR_INFO / THROW_INFO; an exception that left this
             // thread's function would std::terminate the daemon, where the worker thread (HandleExpose) fails
             // the frame. Same here.
@@ -3702,6 +3718,17 @@ static bool capture_dark_frame_pumping_events(usImage& frame, const CaptureParam
 
 static bool capture_master_dark_frame(usImage& darkFrame, int expTimeMs, int frameCount, wxString *error)
 {
+    // A cancel wins over anything that happens to the camera meanwhile, so a client that cancelled gets one answer. It
+    // can arrive whenever the event loop runs: before the build starts, during a frame and between two frames.
+    auto cancelled = [error]() -> bool
+    {
+        if (!dark_build_cancelled())
+            return false;
+        *error = DARK_BUILD_CANCELLED;
+        return true;
+    };
+    if (cancelled())
+        return true;
     if (!pCamera || !pCamera->Connected)
     {
         *error = "camera is not connected";
@@ -3721,6 +3748,7 @@ static bool capture_master_dark_frame(usImage& darkFrame, int expTimeMs, int fra
     pCamera->InitCapture();
     darkFrame.ImgExpDur = expTimeMs;
     darkFrame.ImgStackCnt = frameCount;
+    s_darkBuild.frames_done = 0;
 
     std::vector<unsigned int> avgimg;
 
@@ -3740,6 +3768,8 @@ static bool capture_master_dark_frame(usImage& darkFrame, int expTimeMs, int fra
         captureParams.captureOptions = CAPTURE_DARK;
 
         bool err = capture_dark_frame_pumping_events(darkFrame, captureParams);
+        if (cancelled())
+            return true;
         if (err)
         {
             pCamera->ShutterClosed = false;
@@ -3756,6 +3786,7 @@ static bool capture_master_dark_frame(usImage& darkFrame, int expTimeMs, int fra
             avgimg.resize(darkFrame.NPixels, 0);
         for (unsigned int i = 0; i < darkFrame.NPixels; i++)
             avgimg[i] += darkFrame.ImageData[i];
+        s_darkBuild.frames_done = j;
 
         // ARA integration (PHD2-GAP gap 1): push per-frame progress so event
         // subscribers see the build advance instead of a minutes-long silence.
@@ -3773,6 +3804,8 @@ static bool capture_master_dark_frame(usImage& darkFrame, int expTimeMs, int fra
         wxGetApp().Yield();
         wxMilliSleep(10);
         wxGetApp().Yield();
+        if (cancelled())
+            return true;
     }
 
     for (unsigned int i = 0; i < darkFrame.NPixels; i++)
@@ -3895,6 +3928,24 @@ static void get_dark_build_progress(JObj& response, const json_value *params)
     response << jrpc_result(rslt);
 }
 
+// Asks the build in progress to end (openastro-ara#2321). Answers at once: the build ends when the running exposure is
+// aborted or, on a camera that cannot abort, over. From then on it cannot complete: the event loop does not run between
+// a build's last look at the cancel and its end.
+static void cancel_dark_build(JObj& response, const json_value *params)
+{
+    if (s_darkBuild.active)
+    {
+        Debug.Write(wxString::Format("dark build: cancel requested (%s, exposure %d/%d, frame %d/%d)\n", s_darkBuild.artifact,
+                                     s_darkBuild.exposure_index, s_darkBuild.exposure_count, s_darkBuild.frame,
+                                     s_darkBuild.frame_count));
+        s_darkBuildInterrupt = WorkerThread::INT_CANCEL;
+    }
+
+    JObj rslt;
+    rslt << NV("cancelling", s_darkBuild.active);
+    response << jrpc_result(rslt);
+}
+
 // Shared body for the dark-library build. Runs on the main thread (directly for
 // the synchronous RPC, or deferred via CallAfter for async: true). Owns the
 // s_darkBuild lifecycle and emits the DarkLibrary* build events. When response
@@ -3928,28 +3979,33 @@ static void run_dark_library_build(long frameCount, const std::vector<int>& sele
 
     bool hadShutterClosed = pCamera->ShutterClosed;
     pCamera->ShutterClosed = true;
-    if (clearExisting)
-        pCamera->ClearDarks();
 
+    // The camera's darks are replaced only once every new one is captured: a build that is cancelled or fails leaves
+    // the loaded library in use, clear_existing or not (openastro-ara#2321).
+    std::vector<std::unique_ptr<usImage>> newDarks;
     wxString errorMsg;
     int builtCount = 0;
     for (int exp : selected)
     {
         s_darkBuild.exposure_index = builtCount + 1;
-        usImage *newDark = new usImage();
+        std::unique_ptr<usImage> newDark(new usImage());
         if (capture_master_dark_frame(*newDark, exp, (int) frameCount, &errorMsg))
         {
-            delete newDark;
             pCamera->ShutterClosed = hadShutterClosed;
             EvtServer.NotifyCalibrationBuildFailed(s_darkBuild.artifact, errorMsg, builtCount);
             if (response)
                 *response << jrpc_error(1, errorMsg);
             return;
         }
-        pCamera->AddDark(newDark);
+        newDarks.push_back(std::move(newDark));
         builtCount++;
     }
     pCamera->ShutterClosed = hadShutterClosed;
+
+    if (clearExisting)
+        pCamera->ClearDarks();
+    for (std::unique_ptr<usImage>& newDark : newDarks)
+        pCamera->AddDark(newDark.release());
 
     pFrame->SaveDarkLibrary(notes);
     if (loadAfter)
@@ -4123,7 +4179,7 @@ static void run_defect_map_build(long exposureMs, long frameCount, bool loadAfte
     if (capture_master_dark_frame(darks.masterDark, (int) exposureMs, (int) frameCount, &errorMsg))
     {
         pCamera->ShutterClosed = hadShutterClosed;
-        EvtServer.NotifyCalibrationBuildFailed(s_darkBuild.artifact, errorMsg, wxMax(0, s_darkBuild.frame - 1));
+        EvtServer.NotifyCalibrationBuildFailed(s_darkBuild.artifact, errorMsg, s_darkBuild.frames_done);
         if (response)
             *response << jrpc_error(1, errorMsg);
         return;
@@ -6696,6 +6752,7 @@ static const RpcMethod *rpc_methods(size_t *count)
         { "set_defect_map_enabled", &set_defect_map_enabled },
         { "build_dark_library", &build_dark_library },
         { "get_dark_build_progress", &get_dark_build_progress },
+        { "cancel_dark_build", &cancel_dark_build },
         { "build_defect_map_darks", &build_defect_map_darks },
         { "rebuild_defect_map", &rebuild_defect_map },
         { "add_bad_pixel", &add_bad_pixel },

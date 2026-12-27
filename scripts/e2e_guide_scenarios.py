@@ -23,6 +23,11 @@ the main lane, on the plain fake (--instance, --fake-port, --work-dir):
                  rebuild_defect_map, set_dark_library_enabled / set_defect_map_enabled on and off, each unloading the
                  other, and get_calibration_files_status through it all; a frame of another size (/fake/size) unloads
                  both with MyFrame::CheckDarkFrameGeometry's Alerts, and full size makes them compatible again (N3)
+  cancel-darks   cancel_dark_build in an exposure (twice), in the second exposure group, before the first exposure,
+                 between two, in the last frame, while the camera drops, with the clients that built and cancelled
+                 gone, and on a camera that cannot abort: "dark build cancelled" each time, the calibration files and
+                 the loaded library untouched, the camera idle, and frames, a loop and a new build after it
+                 (openastro-ara#2321)
   exposure       set_exposure through each value of get_exposure_durations (the custom duration last), Auto (-1 and
                  any negative value) and refused values: the result, the GuideParamChange "Exposure" event of each
                  change and get_exposure after it (N5)
@@ -68,6 +73,7 @@ fake's log, the smoke output, every event received) is left in --work-dir (each 
     python3 scripts/e2e_guide_scenarios.py --child-lanes gear ...   # the main lane and the gear lane
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -1319,6 +1325,289 @@ def scenario_dark_library(cli, fake, args, work):
     return "; ".join(out)
 
 
+# cancel_dark_build (openastro-ara#2321)
+CANCELLED = "dark build cancelled"  # the text Ara compares
+CANCEL_LONG_MS = 5000  # an exposure longer than the 3 s an acknowledged abort is waited for
+CANCEL_ANSWER_S = 2.0  # "at once", with ASan on a loaded runner
+
+
+def dark_dir_hashes(status):
+    """{file name: sha256} of the calibration files on disk."""
+    folder = os.path.dirname(status["dark_library_path"])
+    out = {}
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), "rb") as f:
+            out[name] = hashlib.sha256(f.read()).hexdigest()
+    return out
+
+
+def scenario_cancel_dark_build(cli, fake, args, work):
+    """openastro-ara#2321: cancel_dark_build. The camera has a shutter here and reports a frame only when its exposure
+    is over. Each cancel answers at once and ends the build with "dark build cancelled"; after each, the calibration
+    files on disk are byte for byte the ones from before, the loaded library is still loaded, the camera is not
+    exposing and the capture settings are unchanged, also with clear_existing."""
+    status0 = cli.call("get_calibration_files_status")
+    other = Client(args.rpc_port, cli.daemon, os.path.join(work, "events-cancel.jsonl"), connect_timeout=10)
+    extra = []
+    out = []
+
+    def exposures():
+        return fake.request("GET", "/fake/exposures")
+
+    def camera_can(**caps):
+        """Change what the fake camera can do, and reconnect: the guider reads it at connect."""
+        cli.call("set_connected", {"connected": False}, timeout=60)
+        fake.request("PUT", "/fake/exposures", {k: str(v).lower() for k, v in caps.items()})
+        cli.call("set_connected", {"connected": True}, timeout=60)
+
+    def wait_until(what, cond, timeout=30):
+        deadline = time.time() + timeout
+        while not cond():
+            cli.daemon.check_alive()
+            expect(time.time() < deadline, f"{what}: not within {timeout} s")
+            time.sleep(0.02)
+
+    def progress():
+        return other.call("get_dark_build_progress")
+
+    def cancel(client=None, want=True):
+        t = time.time()
+        got = (client or other).call("cancel_dark_build")
+        took = time.time() - t
+        expect(got == {"cancelling": want}, f"cancel_dark_build {got}, expected cancelling {want}")
+        expect(took < CANCEL_ANSWER_S, f"cancel_dark_build answered after {took:.1f} s")
+
+    def build(params, method="build_dark_library"):
+        """Start an async build; returns the event mark."""
+        mark = cli.mark()
+        expect(cli.call(method, dict(params, **{"async": True})) == 0, f"{method} async did not return 0")
+        return mark
+
+    def library(ms, frames=DARK_FRAMES, last_ms=None):
+        return {"frame_count": frames, "min_exposure_ms": ms, "max_exposure_ms": last_ms or ms, "clear_existing": True}
+
+    def settings():
+        return {m: cli.call(m) for m in ("get_exposure", "get_camera_gain", "get_camera_binning", "get_use_subframes",
+                                         "get_limit_frame")}
+
+    def check_untouched(label):
+        """What must hold as soon as a cancelled build has ended."""
+        now = exposures()
+        expect(now["exposing"] is False, f"{label}: the camera is still exposing: {now}")
+        idle = progress()
+        expect(idle["active"] is False and idle["frame"] == 0, f"{label}: get_dark_build_progress {idle}")
+        st = cli.call("get_calibration_files_status")
+        expect(st == status, f"{label}: get_calibration_files_status {st}, before the build {status}")
+        got = dark_dir_hashes(status)
+        expect(got == files, f"{label}: the calibration files changed: {got}, before the build {files}")
+        got = settings()
+        expect(got == wanted_settings, f"{label}: the settings {got}, before the build {wanted_settings}")
+        expect(cli.call("get_app_state") == "Stopped", f"{label}: {cli.call('get_app_state')}, expected Stopped")
+
+    def ended(mark, label, artifact="DarkLibrary", partial=0, error=CANCELLED):
+        """The async build ended with the failure event; returns its events."""
+        cli.wait_events(mark, artifact + "BuildFailed", timeout=30, abort_on=(artifact + "BuildComplete",))
+        evs = build_events(cli.events_since(mark), artifact)
+        field = "partial_groups_completed" if artifact == "DarkLibrary" else "partial_frames_completed"
+        want = {"Event": artifact + "BuildFailed", "error": error, field: partial}
+        expect(evs[0]["Event"] == artifact + "BuildStarted" and evs[-1] == want and
+               not [e for e in evs[1:-1] if e["Event"] != artifact + "FrameComplete"],
+               f"{label}: the build's events {evs}, expected the last to be {want}")
+        check_untouched(label)
+        return evs
+
+    try:
+        camera_can(shutter=True, timed=True)
+        cancel(want=False)  # no build is running
+        built = cli.call("build_dark_library", dict(library(DARK_EXPOSURES_MS[0], last_ms=DARK_EXPOSURES_MS[-1])),
+                         timeout=120)
+        expect(built["exposure_count"] == len(DARK_EXPOSURES_MS), f"build_dark_library {built}")
+        cancel(want=False)  # nor any more
+        status = calibration_files(cli, dark_library_exists=True, dark_library_loaded=True, defect_map_exists=True,
+                                   **DARKS_LOADED)
+        files = dark_dir_hashes(status)
+        expect(len(files) >= 4, f"the dark library and the defect map's three files: {sorted(files)}")
+        wanted_settings = settings()
+
+        # mid exposure, twice: the exposure is aborted, the second cancel finds the same build ending
+        e0 = exposures()
+        mark, t = build(library(CANCEL_LONG_MS)), time.time()
+        wait_until("the first dark exposure", lambda: exposures()["started"] > e0["started"])
+        expect(exposures()["light"] is False, f"the dark was taken with the shutter open: {exposures()}")
+        time.sleep(0.3)
+        cancel()
+        cancel()
+        ended(mark, "a cancel in an exposure")
+        took, e1 = time.time() - t, exposures()
+        expect((e1["started"] - e0["started"], e1["aborted"] - e0["aborted"]) == (1, 1),
+               f"the camera's exposures {e0} -> {e1}, expected one, aborted")
+        cancel(want=False)
+        # the camera works on, with its shutter open again
+        single_frame(cli)
+        expect(exposures()["light"] is True, "the frame after a cancelled build was taken with the shutter closed")
+        mark = cli.mark()
+        cli.call("loop")
+        cli.wait_events(mark, "LoopingExposures", count=2, timeout=60, abort_on=("LoopingExposuresStopped",))
+        cli.call("stop_capture")
+        cli.wait_state("Stopped", 30)
+        check_untouched("looping after a cancel")
+        out.append(f"in a {CANCEL_LONG_MS} ms exposure: aborted, over after {took:.1f} s; a frame and a loop after it")
+
+        # in the second exposure group, with one finished: its dark is thrown away too
+        e0 = exposures()
+        mark = build(library(500, last_ms=1000))
+        wait_until("the second group", lambda: exposures()["started"] >= e0["started"] + DARK_FRAMES + 1)
+        cancel()
+        evs = ended(mark, "a cancel in the second group", partial=1)
+        expect(len(evs) == DARK_FRAMES + 2, f"the events of a build cancelled in its second group: {evs}")
+
+        # before the first exposure: the cancel is on the wire with the request that starts the build
+        e0 = exposures()
+        both = Client(args.rpc_port, cli.daemon, os.path.join(work, "events-cancel.jsonl"), connect_timeout=10)
+        extra.append(both)
+        mark = cli.mark()
+        reqs = [{"jsonrpc": "2.0", "id": "b", "method": "build_dark_library",
+                 "params": dict(library(CANCEL_LONG_MS), **{"async": True})},
+                {"jsonrpc": "2.0", "id": "c", "method": "cancel_dark_build"}]
+        both.sock.sendall("".join(json.dumps(r) + "\n" for r in reqs).encode())
+        ended(mark, "a cancel before the first exposure")
+        expect((both.responses["b"]["result"], both.responses["c"]["result"]) == (0, {"cancelling": True}),
+               f"the build and its cancel sent together: {both.responses}")
+        expect(exposures()["started"] == e0["started"], "a build cancelled before it started took an exposure")
+
+        # as each of the first frames completes, so between two exposures or just into the next one
+        between = 0
+        for i in range(1, 5):
+            e0 = exposures()
+            mark = build(library(200, frames=6))
+            cli.wait_events(mark, "DarkLibraryFrameComplete", count=i, abort_on=("DarkLibraryBuildFailed",))
+            cancel()
+            evs = ended(mark, f"a cancel after frame {i}")
+            taken, whole = exposures()["started"] - e0["started"], len(evs) - 2
+            expect(taken in (whole, whole + 1), f"a cancel after frame {i}: {taken} exposures, {whole} frames complete")
+            between += taken == whole
+        out.append(f"in the second group; before the first exposure; after 4 single frames ({between} between two "
+                   "exposures)")
+
+        # the last frame's download is under way: the frame arrives, and the build is cancelled all the same
+        for method, params, artifact in (("build_dark_library", library(100, frames=1), "DarkLibrary"),
+                                         ("build_defect_map_darks", {"exposure_ms": 100, "frame_count": 1}, "DefectMap")):
+            fake.request("GET", "/fake/requests?clear=1")
+            fake.request("PUT", "/fake/stall", {"device": "camera", "call": "imagearray", "ms": 1500, "count": 1})
+            mark = build(params, method)
+            wait_until("the last frame's download",
+                       lambda: "GET imagearray" in fake.request("GET", "/fake/requests")["camera"])
+            cancel()
+            evs = ended(mark, f"a cancel in the last frame of {method}", artifact)
+            expect(len(evs) == 2, f"{method} cancelled in its only frame: {evs}")
+        # as the only frame completes: too late for that frame, but a cancel that says "cancelling" ends the build all
+        # the same; one that says it is not, came after the end
+        in_time = 0
+        for _ in range(4):
+            mark = build({"exposure_ms": 100, "frame_count": 1}, "build_defect_map_darks")
+            cli.wait_events(mark, "DefectMapFrameComplete")
+            if other.call("cancel_dark_build")["cancelling"]:
+                in_time += 1
+                ended(mark, "a cancel after the last frame", "DefectMap", partial=1)
+            else:
+                cli.wait_events(mark, "DefectMapBuildComplete", abort_on=("DefectMapBuildFailed",))
+                cli.call("set_dark_library_enabled", {"enabled": True})  # the new map was loaded in its place
+                status, files = cli.call("get_calibration_files_status"), dark_dir_hashes(status)
+        out.append(f"in the last frame of a library and of a defect map, and after it ({in_time} of 4 in time)")
+
+        # async false: the call returns the error; cancelled from another client, then from its own connection
+        for label, client in (("another client", other), ("its own connection", cli)):
+            result = []
+            e0 = exposures()
+            th = threading.Thread(target=lambda: result.append(
+                cli.request("build_dark_library", library(CANCEL_LONG_MS), timeout=60)), daemon=True)
+            th.start()
+            wait_until("the first dark exposure", lambda: exposures()["started"] > e0["started"])
+            cancel(client)
+            th.join(30)
+            expect(result and result[0].get("error") == {"code": 1, "message": CANCELLED},
+                   f"build_dark_library cancelled by {label}: {result}")
+            check_untouched(f"a sync build cancelled by {label}")
+        out.append("a sync build returns the error")
+
+        # the client that asked for the build is gone: the build goes on, and another client can cancel it; the client
+        # that cancelled is gone too: the build still ends
+        gone, brief = (Client(args.rpc_port, cli.daemon, os.path.join(work, "events-cancel.jsonl"), connect_timeout=10)
+                       for _ in range(2))
+        extra.extend((gone, brief))
+        e0, mark = exposures(), cli.mark()
+        gone.sock.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "build_dark_library",
+                                       "params": library(CANCEL_LONG_MS)}) + "\n").encode())
+        wait_until("the first dark exposure", lambda: exposures()["started"] > e0["started"])
+        gone.sock.shutdown(socket.SHUT_RDWR)
+        time.sleep(0.5)
+        expect(progress()["active"] is True, "the build ended with the client that asked for it")
+        cancel(brief)
+        brief.sock.shutdown(socket.SHUT_RDWR)
+        ended(mark, "a cancel with both clients gone")
+        out.append("with the clients that built and cancelled gone")
+
+        # the camera reports not connected while the cancel arrives: the build is cancelled, and the camera reconnects
+        fake.request("GET", "/fake/requests?clear=1")
+        fake.inject("imageready", 1031, 1, "camera removed from USB")
+        fake.request("PUT", "/fake/stall", {"device": "camera", "call": "imageready", "ms": 1500, "count": 1})
+        mark = build(library(500))
+        wait_until("the poll of the camera that drops",
+                   lambda: "GET imageready" in fake.request("GET", "/fake/requests")["camera"])
+        cancel()
+        cli.wait_events(mark, "EquipmentReconnected", timeout=60)
+        ended(mark, "a cancel while the camera drops")
+        seq = [e["Event"] for e in cli.events_since(mark) if e["Event"].startswith(("Equipment", "DarkLibraryBuild"))]
+        expect(seq == ["DarkLibraryBuildStarted", "EquipmentDisconnected", "DarkLibraryBuildFailed",
+                       "EquipmentReconnected"], f"the events of a cancel while the camera drops: {seq}")
+        expect(cli.call("get_connected") is True, "the camera did not come back after a cancel")
+        single_frame(cli)
+        out.append("while the camera drops")
+
+        # a build that fails keeps the loaded library too, with clear_existing
+        fake.inject("startexposure", 1280, 1, "no frame")
+        mark = build(library(100))
+        ended(mark, "a build that failed", error="failed to capture dark frame 1/2: no frame (Alpaca 1280)")
+
+        # an exposure the camera cannot abort runs to its end, and only then is the build over
+        fake.inject("abortexposure", 1280, 1, "abort failed")
+        for label, ms in (("fails to abort", 2000), ("cannot abort", CANCEL_LONG_MS)):
+            if label == "cannot abort":
+                camera_can(abort=False, stop=False)
+            fake.request("GET", "/fake/requests?clear=1")
+            e0 = exposures()
+            mark = build(library(ms))
+            wait_until("the first dark exposure", lambda: exposures()["started"] > e0["started"])
+            t = time.time()
+            cancel()
+            ended(mark, f"a cancel on a camera that {label}")
+            took, e1 = time.time() - t, exposures()
+            expect((e1["started"] - e0["started"], e1["aborted"] - e0["aborted"]) == (1, 0),
+                   f"the exposures of a camera that {label}: {e0} -> {e1}")
+            # not polled through the whole exposure
+            polls = fake.request("GET", "/fake/requests")["camera"].get("GET imageready", 0)
+            expect(polls < 20, f"{polls} imageready polls of a camera that {label}")
+            out.append(f"on a camera that {label}: its {ms} ms exposure over after {took:.1f} s")
+
+        # a build after all that completes, and replaces the library (clear_existing)
+        camera_can(abort=True, stop=True, shutter=False, timed=False)
+        mark = build(library(DARK_EXPOSURES_MS[0]))
+        cli.wait_events(mark, "DarkLibraryBuildComplete", timeout=60, abort_on=("DarkLibraryBuildFailed",))
+        calibration_files(cli, dark_library_loaded=True, dark_count_loaded=1)
+        expect(dark_dir_hashes(status) != files, "the build after the cancelled ones did not save its library")
+        out.append("a new build completes")
+    finally:
+        fake.request("PUT", "/fake/exposures", {"abort": "true", "stop": "true", "shutter": "false", "timed": "false"})
+        for client in (other, *extra):
+            client.close()
+    # the frames of the scenarios after this one are the fake's own, as the scenario before left it
+    cli.call("set_dark_library_enabled", {"enabled": False})
+    cli.call("delete_calibration_files", {"delete_dark_library": True, "delete_defect_map": False})
+    calibration_files(cli, dark_library_loaded=False, defect_map_loaded=False, auto_load_darks=False,
+                      auto_load_defect_map=False, dark_library_exists=status0["dark_library_exists"])
+    return "cancelled " + "; ".join(out)
+
+
 # N5: the exposure choice (#115 step 6, S6.2, drops the hidden Exposure combo box set_exposure goes through)
 # get_exposure_durations: the Exposure choice's durations, the custom duration (/CustomExposureDuration, 30 s in a new
 # profile) last (src/exposure_choice.cpp)
@@ -1655,6 +1944,8 @@ def lane_steps(lane, step, cli, fake, args, ctx):
             step("HTTP data port: /api/frame.jpg and /api/capture (N2)",
                  lambda: scenario_http_frame_and_capture(cli, args, ctx["work"]))
             step("dark library and defect map (N3)", lambda: scenario_dark_library(cli, fake, args, ctx["work"]))
+            step("cancel a dark build (openastro-ara#2321)",
+                 lambda: scenario_cancel_dark_build(cli, fake, args, ctx["work"]))
             step("exposure choice: set_exposure, GuideParamChange and get_exposure (N5)",
                  lambda: scenario_exposure_choice(cli))
             if step("calibrate and guide (event order)", lambda: scenario_calibrate_and_guide(cli, args)):
