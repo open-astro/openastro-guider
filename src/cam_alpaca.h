@@ -39,6 +39,7 @@
 # include "alpaca_client.h"
 # include "alpaca_errors.h"
 # include "alpaca_gain.h"
+# include "exposure_abort.h"
 
 class CameraAlpaca : public GuideCamera
 {
@@ -66,7 +67,7 @@ private:
     AlpacaErrors::CaptureFailureTracker m_captureFailures; // 1031 / repeated 1280 / refused -> reconnect (#103, #190)
 
     void ClearStatus();
-    bool AbortExposure();
+    ExposureAbort::Outcome AbortExposure();
     bool CaptureFailed(const AlpacaErrors::CallError& error, const wxString& alert);
     wxString CaptureReconnectReason(const AlpacaErrors::CallError& error) const;
 

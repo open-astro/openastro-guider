@@ -58,7 +58,7 @@ A camera readout (#120, the guider's ImageReady poll backoff):
 Error injection (for the guider's capture-error handling, #103) goes through a
 small control endpoint and is off until used, so the default behaviour is unchanged:
 
-    PUT /fake/inject   call=<binx|biny|gain|startexposure|imageready|imagearray|cameraxsize>
+    PUT /fake/inject   call=<binx|biny|gain|startexposure|imageready|imagearray|cameraxsize|abortexposure>
                        &error=<Alpaca ErrorNumber, e.g. 1031 or 1280>&count=<N, default 1>
                        [&message=<ErrorMessage>][&format=<json|imagebytes>][&http=<status>]
         The next N calls of that camera endpoint answer with the Alpaca error
@@ -117,6 +117,16 @@ small control endpoint and is off until used, so the default behaviour is unchan
         under the guider does (the guider's dark geometry check, #115 N3). The guider
         reads cameraxsize only at connect, so its frame size follows the frames.
         clear_faults leaves it as it is; --size is the size at start.
+    PUT /fake/exposures [abort=<true|false>][&stop=<true|false>][&shutter=<true|false>][&timed=<true|false>]
+        What the camera can do with an exposure (openastro-ara#2321): canabortexposure
+        and canstopexposure (both true at start) and hasshutter (false at start), which
+        the guider reads at connect; timed=true makes imageready read false until the
+        exposure's Duration has passed, as a real camera does (at start it reads true
+        as soon as startexposure arrives). clear_faults leaves them as they are.
+    GET /fake/exposures
+        The exposures as the camera saw them: {"started": n, "aborted": n, "exposing":
+        whether the last one is still running (neither aborted nor past its Duration),
+        "light": the last startexposure's Light}.
     PUT /fake/guiderate [ra=<x sidereal>][&dec=<x sidereal>]
         The guide rates the telescope reports (guideraterightascension and
         guideratedeclination) as multiples of the sidereal rate, 15"/s; the pulses
@@ -280,6 +290,8 @@ slew = {"t0": 0.0, "t1": 0.0, "ra0": 0.0, "ra1": 0.0}
 # the last startexposure: monotonic start and Duration (s), and the imageready
 # polls since (logged once it reads true with --readout-ms)
 exposure = {"t0": 0.0, "dur": 0.0, "polls": 0, "logged": False}
+# PUT /fake/exposures timed=true, and what GET /fake/exposures reports
+exposure_log = {"timed": False, "started": 0, "aborted": 0, "running": False, "light": True}
 # --readout-ms: imageready reads false until this long after the exposure is due
 READOUT_MS = 0.0
 # PUT /fake/hold: the exposures still to hold (never complete), and whether the one in progress is held
@@ -296,7 +308,8 @@ shift = {"x": 0.0, "y": 0.0}
 decoys = []
 
 # Error injection (see the module docstring): call -> {"error", "message", "count", "format"}
-INJECTABLE_CALLS = ("binx", "biny", "gain", "startexposure", "imageready", "imagearray", "cameraxsize")
+INJECTABLE_CALLS = ("binx", "biny", "gain", "startexposure", "imageready", "imagearray", "cameraxsize",
+                    "abortexposure")
 injections = {}
 # telescope faults: PUT /fake/inject with device=telescope
 SCOPE_INJECTABLE_CALLS = ("pulseguide", "declination", "rightascension", "siderealtime", "sideofpier", "slewing",
@@ -360,6 +373,11 @@ def ra_at(t):
         return scope["ra"]
     f = max(0.0, (t - slew["t0"]) / (slew["t1"] - slew["t0"]))
     return (slew["ra0"] + ra_delta(slew["ra0"], slew["ra1"]) * f) % 24.0
+
+
+def exposing_now():
+    """Whether the last exposure is still running. Guarded by state_lock."""
+    return exposure_log["running"] and time.monotonic() < exposure["t0"] + exposure["dur"]
 
 
 def slewing_now():
@@ -753,6 +771,10 @@ class Handler(BaseHTTPRequestHandler):
                 if params.get("clear", "0").lower() in ("1", "true"):
                     frames_drawn.clear()
                 return self.send_body(body, "application/json")
+            if method == "GET" and name == "/fake/exposures":
+                return self.send_body(json.dumps({
+                    "started": exposure_log["started"], "aborted": exposure_log["aborted"],
+                    "exposing": exposing_now(), "light": exposure_log["light"]}).encode(), "application/json")
             if method == "GET" and name == "/fake/truth":
                 return self.send_body(json.dumps(truth()).encode(), "application/json")
             if method == "PUT" and name == "/fake/inject":
@@ -769,6 +791,12 @@ class Handler(BaseHTTPRequestHandler):
                                    "message": params.get("message", "injected error"),
                                    "format": params.get("format", "json"),
                                    "http": int(params.get("http", "200"))}
+            elif method == "PUT" and name == "/fake/exposures":
+                for key, prop in (("abort", "canabortexposure"), ("stop", "canstopexposure"), ("shutter", "hasshutter")):
+                    if key in params:
+                        PROPS[prop] = params[key].lower() == "true"
+                if "timed" in params:
+                    exposure_log["timed"] = params["timed"].lower() == "true"
             elif method == "PUT" and name == "/fake/guiderate":
                 SCOPE_PROPS["guideraterightascension"] = GUIDE_RATE_DEG_S * float(params.get("ra", "1"))
                 SCOPE_PROPS["guideratedeclination"] = GUIDE_RATE_DEG_S * float(params.get("dec", "1"))
@@ -923,6 +951,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             with state_lock:
                 value = state["imageready"] and not hold["held"]
+                if exposure_log["timed"] and exposing_now():
+                    value = False
                 if value and READOUT_MS > 0:
                     exposure["polls"] += 1
                     past_ms = (time.monotonic() - exposure["t0"] - exposure["dur"]) * 1000.0
@@ -1020,6 +1050,8 @@ class Handler(BaseHTTPRequestHandler):
             params = dict(p.split("=", 1) for p in body.split("&") if "=" in p)
             with state_lock:
                 state["imageready"] = True
+                exposure_log.update(started=exposure_log["started"] + 1, running=True,
+                                    light=params.get("Light", "true").lower() == "true")
                 exposure.update(t0=time.monotonic(), dur=float(params.get("Duration", 0) or 0), polls=0, logged=False)
                 advance_sim(exposure["dur"])
                 hold["held"] = hold["frames"] > 0
@@ -1029,6 +1061,7 @@ class Handler(BaseHTTPRequestHandler):
         elif prop in ("abortexposure", "stopexposure"):
             with state_lock:
                 state["imageready"] = False
+                exposure_log.update(aborted=exposure_log["aborted"] + 1, running=False)
         elif prop == "gain":
             m = re.search(r"(?:^|&)Gain=(-?\d+)", body)
             if m:

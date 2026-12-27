@@ -656,10 +656,10 @@ bool CameraAlpaca::HasNonGuiCapture()
     return true;
 }
 
-bool CameraAlpaca::AbortExposure()
+ExposureAbort::Outcome CameraAlpaca::AbortExposure()
 {
     if (!(m_canAbortExposure || m_canStopExposure))
-        return false;
+        return ExposureAbort::Outcome::Unsupported;
 
     wxString endpoint;
     if (m_canAbortExposure)
@@ -675,7 +675,18 @@ bool CameraAlpaca::AbortExposure()
     bool result = m_client->PutAction(endpoint, m_canAbortExposure ? "AbortExposure" : "StopExposure", "", &errorCode);
     Debug.Write(
         wxString::Format("Alpaca_%s returns err = %d\n", m_canAbortExposure ? "AbortExposure" : "StopExposure", result));
-    return !result;
+    return result ? ExposureAbort::Outcome::Acknowledged : ExposureAbort::Outcome::Failed;
+}
+
+// What the interrupt bits of the capture thread ask of the exposure
+static ExposureAbort::Requested ExposureInterrupts()
+{
+    const unsigned int bits = WorkerThread::InterruptRequested();
+    ExposureAbort::Requested requested;
+    requested.terminate = (bits & WorkerThread::INT_TERMINATE) != 0;
+    requested.stop = (bits & WorkerThread::INT_STOP) != 0;
+    requested.cancel = (bits & WorkerThread::INT_CANCEL) != 0;
+    return requested;
 }
 
 // The EquipmentDisconnected reason for a capture error that reconnects the camera (#103, #190). The server's
@@ -894,20 +905,32 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
 
     CameraWatchdog watchdog(duration, GetTimeoutMs());
 
-    // Cap the post-abort wait: some Alpaca servers ack abort but never flip imageready (issue #7).
-    static const long kPostAbortTimeoutMs = 3000;
-    bool abortAttempted = false;
-    wxStopWatch postAbortTimer;
+    // An interrupted exposure is aborted, and given up on without an image or, for a cancelled dark build whose
+    // camera cannot abort, waited out (exposure_abort.h).
+    ExposureAbort::Tracker tracker;
+    auto givenUp = [&]() -> bool
+    {
+        const ExposureAbort::Requested requested = ExposureInterrupts();
+        if (tracker.Next(requested, watchdog.Time()) == ExposureAbort::Step::Abort)
+        {
+            const ExposureAbort::Outcome outcome = AbortExposure();
+            tracker.Aborted(outcome, watchdog.Time());
+        }
+        if (tracker.Next(requested, watchdog.Time()) != ExposureAbort::Step::GiveUp)
+            return false;
+        Debug.Write("Alpaca Camera: exposure interrupted, giving up on its image\n");
+        return true;
+    };
 
     if (duration > 100)
     {
         // wait until near end of exposure
         if (WorkerThread::MilliSleep(duration - 100, WorkerThread::INT_ANY))
         {
-            if (WorkerThread::TerminateRequested() || AbortExposure())
+            if (givenUp())
                 return true;
-            abortAttempted = true;
-            postAbortTimer.Start();
+            if (tracker.RunsToEnd(ExposureInterrupts()))
+                WorkerThread::MilliSleep(duration - 100 - watchdog.Time(), WorkerThread::INT_TERMINATE);
         }
     }
 
@@ -926,23 +949,8 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
         }
         if (ready)
             break;
-        if (WorkerThread::InterruptRequested())
-        {
-            if (WorkerThread::TerminateRequested())
-                return true;
-            if (!abortAttempted)
-            {
-                if (AbortExposure())
-                    return true;
-                abortAttempted = true;
-                postAbortTimer.Start();
-            }
-            else if (postAbortTimer.Time() > kPostAbortTimeoutMs)
-            {
-                Debug.Write("Alpaca Camera: abort acknowledged but ImageReady never went true; giving up\n");
-                return true;
-            }
-        }
+        if (givenUp())
+            return true;
         if (watchdog.Expired())
         {
             DisconnectWithAlert(CAPT_FAIL_TIMEOUT);

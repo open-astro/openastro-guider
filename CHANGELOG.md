@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `cancel_dark_build` JSON-RPC method (open-astro/openastro-ara#2321): stops the `build_dark_library` or `build_defect_map_darks` in progress, which until now could only be waited out. It answers at once with `{ "cancelling": true }`, or `false` when no build runs. The running exposure is aborted if the camera can; if it cannot, or the abort fails, the build ends when that exposure is over, so the camera is never left exposing. The frames so far are thrown away, the build's call returns error 1 "dark build cancelled", and `DarkLibraryBuildFailed` / `DefectMapBuildFailed` carry the same text. A cancel wins over a camera fault that arrives with it; the camera still reconnects as before. The dark-capture thread can now be interrupted (`WorkerThread::InterruptSource`), and how an interrupted exposure ends is decided in the wx-free `src/exposure_abort.cpp`, tested by `test_exposure_abort`; `stop_capture` ends an exposure as before. The main lane of the daemon e2e run has a new scenario, and the fake camera `PUT`/`GET /fake/exposures` and an injectable `abortexposure` error.
+
+### Changed
+- `build_dark_library` replaces the loaded darks only once every new dark is captured. It dropped them at the start with `clear_existing`, and replaced them one exposure at a time without, so a build that failed left the camera with no darks or a mix of old and new until the library was loaded again. The old and the new darks are now in memory together until the build ends. The file was, and is, written only at the end.
+
 ## [3.1.0] - 2026-12-24
 
 ### Added

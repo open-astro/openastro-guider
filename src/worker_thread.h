@@ -36,6 +36,8 @@
 #ifndef WORKER_THREAD_H_INCLUDED
 #define WORKER_THREAD_H_INCLUDED
 
+#include <atomic>
+
 class MyFrame;
 
 /*
@@ -117,17 +119,21 @@ class WorkerThread : public wxThread
     wxMessageQueue<WORKER_THREAD_REQUEST> m_highPriorityQueue;
     wxMessageQueue<WORKER_THREAD_REQUEST> m_lowPriorityQueue;
     bool m_skipSendExposeComplete;
+    static thread_local const std::atomic<unsigned int> *s_interruptSource; // InterruptSource
 
 public:
     enum InterruptBits
     {
         _BITNR_STOP,
         _BITNR_TERMINATE,
+        _BITNR_CANCEL,
 
         INT_STOP = (1 << _BITNR_STOP),
         INT_TERMINATE = (1 << _BITNR_TERMINATE),
+        // cancel_dark_build: set only for the dark-capture thread, through InterruptSource
+        INT_CANCEL = (1 << _BITNR_CANCEL),
 
-        INT_ANY = (INT_STOP | INT_TERMINATE),
+        INT_ANY = (INT_STOP | INT_TERMINATE | INT_CANCEL),
     };
 
     WorkerThread(MyFrame *pFrame);
@@ -165,6 +171,18 @@ public:
     static unsigned int StopRequested(void);
     static unsigned int TerminateRequested(void);
     static unsigned int MilliSleep(int ms, unsigned int checkInterrupts = INT_TERMINATE);
+
+    // While one is alive, InterruptRequested and MilliSleep on its thread read `bits` (InterruptBits). For a
+    // thread that is not a worker thread and runs a camera capture (the dark builds); without one such a
+    // thread cannot be interrupted.
+    class InterruptSource
+    {
+    public:
+        explicit InterruptSource(const std::atomic<unsigned int>& bits) { s_interruptSource = &bits; }
+        ~InterruptSource() { s_interruptSource = nullptr; }
+        InterruptSource(const InterruptSource&) = delete;
+        InterruptSource& operator=(const InterruptSource&) = delete;
+    };
 
     bool IsKillable() const;
     bool SetKillable(bool killable);
@@ -213,7 +231,9 @@ inline WorkerThread *WorkerThread::This(void)
 inline unsigned int WorkerThread::InterruptRequested(void)
 {
     WorkerThread *thr = WorkerThread::This();
-    return thr ? thr->m_interruptRequested : 0;
+    if (thr)
+        return thr->m_interruptRequested;
+    return s_interruptSource ? s_interruptSource->load() : 0;
 }
 
 inline unsigned int WorkerThread::StopRequested(void)
