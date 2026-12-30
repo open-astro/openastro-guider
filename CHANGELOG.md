@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-29
+
 ### Added
 - `cancel_dark_build` JSON-RPC method (open-astro/openastro-ara#2321): stops the `build_dark_library` or `build_defect_map_darks` in progress, which until now could only be waited out. It answers at once with `{ "cancelling": true }`, or `false` when no build runs. The running exposure is aborted if the camera can; if it cannot, or the abort fails, the build ends when that exposure is over, so the camera is never left exposing. The frames so far are thrown away, the build's call returns error 1 "dark build cancelled", and `DarkLibraryBuildFailed` / `DefectMapBuildFailed` carry the same text. A cancel wins over a camera fault that arrives with it; the camera still reconnects as before. The dark-capture thread can now be interrupted (`WorkerThread::InterruptSource`), and how an interrupted exposure ends is decided in the wx-free `src/exposure_abort.cpp`, tested by `test_exposure_abort`; `stop_capture` ends an exposure as before. The main lane of the daemon e2e run has a new scenario, and the fake camera `PUT`/`GET /fake/exposures` and an injectable `abortexposure` error.
 
@@ -15,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - An Alpaca mount connected before it was homed now reports its position once it is. `ScopeAlpaca` read the declination, right ascension and sidereal time once at connect and, on any failure, treated the mount as unable to report them until it was connected again. On a Celestron CGX (2026-12-29) AlpacaBridge answered `declination` with 0x500 ("encoder reference is unknown; run FindHome") as the guider connected at boot, a minute and a half before Home, so the calibration stored no declination and RA guiding away from it was not compensated: at Dec +33 the RA corrections came out about 16 % too small. Now only NotImplemented (0x400) or an HTTP 400/404 stops the reads, as for the guide rates in 3.1.0. A calibration made without a declination still needs to be done again. Tested by `test_guide_rate_probe` and a new scenario in the faults lane of the daemon e2e run.
+
+### Commit References
+
+- `1650b9dd` - Add cancel_dark_build (open-astro/openastro-ara#2321)
+- `e5d69fef` - Let a thread that is not a worker interrupt its exposure
+- `b60bfc5d` - Read the position of a mount that was homed after the guider connected
 
 ## [3.1.0] - 2026-12-24
 
