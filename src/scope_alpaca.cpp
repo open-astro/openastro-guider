@@ -151,31 +151,20 @@ bool ScopeAlpaca::Connect()
             Debug.Write("Alpaca Mount: cannot check IsPulseGuiding\n");
         }
 
-        // Check if we can get coordinates
+        // Check if we can get coordinates. As for the guide rates below, only a mount that does not implement
+        // them is never asked again: AlpacaBridge answers 0x500 for a Celestron CGX that has not been homed yet,
+        // and it reports its position once it has.
         m_canGetCoordinates = true;
-        endpoint = wxString::Format("telescope/%ld/declination", m_deviceNumber);
         double dummyDouble = 0.0;
-        if (!m_client->GetDouble(endpoint, &dummyDouble, &errorCode))
+        for (const char *member : { "declination", "rightascension", "siderealtime" })
         {
-            Debug.Write("Alpaca Mount: cannot get declination\n");
-            m_canGetCoordinates = false;
-        }
-        else
-        {
-            endpoint = wxString::Format("telescope/%ld/rightascension", m_deviceNumber);
+            endpoint = wxString::Format("telescope/%ld/%s", m_deviceNumber, member);
             if (!m_client->GetDouble(endpoint, &dummyDouble, &errorCode))
             {
-                Debug.Write("Alpaca Mount: cannot get rightascension\n");
-                m_canGetCoordinates = false;
-            }
-            else
-            {
-                endpoint = wxString::Format("telescope/%ld/siderealtime", m_deviceNumber);
-                if (!m_client->GetDouble(endpoint, &dummyDouble, &errorCode))
-                {
-                    Debug.Write("Alpaca Mount: cannot get siderealtime\n");
-                    m_canGetCoordinates = false;
-                }
+                m_canGetCoordinates = GuideRateProbe::KeepReading(false, errorCode);
+                Debug.Write(wxString::Format("Alpaca Mount: cannot get %s (error %ld), %s\n", member, errorCode,
+                                             m_canGetCoordinates ? "will read again when needed" : "not supported"));
+                break;
             }
         }
 

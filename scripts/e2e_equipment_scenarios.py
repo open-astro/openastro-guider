@@ -62,6 +62,8 @@ the faults lane, on a fake that answers ImageBytes, with one calibration (a long
   mount read errors       declination and sideofpier failing through the whole calibration: the calibration
   during calibration      completes, get_calibration_data reporting the unknown Dec and pierSide as null (#189);
                           the profile's first calibration turns auto_restore_calibration on
+  mount connected before  the mount connected while its declination fails with 1280 (a mount not homed yet), which
+  it was homed            then clears: the next guide reads the mount's Dec, with no reconnect
   pulseguide errors       pulseguide failing while guiding: the first failed pulse raises one Alert, and no more
                           while the pulses keep failing (#188), not one per failed pulse; guiding goes on through
                           fewer than 10 failed moves in a row, the mount stays connected; failing on, the 10th failed
@@ -1445,6 +1447,37 @@ def scenario_mount_read_errors_calibration(lane, args):
             f"pierSide {cal['pierSide']!r}, SideOfPier() {sorted(pier)}, no Alert; guiding")
 
 
+def scenario_mount_connected_before_home(lane):
+    """The mount connected before it was homed: AlpacaBridge answers a Celestron CGX's declination with 1280 until
+    FindHome. Once it answers, the guider must read the Dec on the same connection, not report it Unknown until the
+    mount is connected again."""
+    cli, fake = lane.cli, lane.fake
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+    cli.call("set_connected", {"device": "mount", "connected": False}, timeout=60)
+    lane.debug.mark()
+    fake.request("PUT", "/fake/inject", {"device": "telescope", "call": "declination", "error": 1280, "count": 100000,
+                                         "message": "e2e encoder reference is unknown; run FindHome"})
+    try:
+        cli.call("set_connected", {"device": "mount", "connected": True}, timeout=60)
+        expect(cli.call("get_connected", {"device": "mount"}) is True, "the mount did not connect before its home")
+        lane.debug.wait(r"Alpaca Mount: cannot get declination", 5)
+    finally:
+        fake.request("PUT", "/fake/inject", {"device": "telescope", "call": "declination", "count": 0})
+    # homed: guide on the kept calibration, which reads the mount's Dec as it starts
+    want = fake.request("GET", "/api/v1/telescope/0/declination")["Value"]
+    lane.debug.mark()
+    e2e.loop_and_find_star(cli)
+    start = cli.mark()
+    expect(cli.call("guide", {"settle": e2e.SETTLE, "recalibrate": False}) == 0, "guide did not return 0")
+    done = cli.wait_events(start, "SettleDone", timeout=e2e.SETTLE["timeout"] + 60, abort_on=GUIDE_FAILURES)
+    expect(done[0].get("Status") == 0, f"SettleDone {strip(done[0])}")
+    got = lane.debug.wait(r"AdjustCalibrationForScopePointing \([^)]*\): current dec=(\S+)", 5)[-1]
+    expect(got != "Unknown", "the Dec is still Unknown after the mount was homed")
+    expect(abs(float(got) - want) < 0.1, f"current dec={got}, the mount is at {want}")
+    return f"declination 1280 at connect, then current dec={got} on the same connection; guiding"
+
+
 def scenario_pulseguide_errors(lane):
     """pulseguide failing while guiding: one Alert, none more while the pulses keep failing (#188), guiding goes on
     through fewer than 10 failed moves in a row, the mount stays connected; the 10th failed move in a row stops
@@ -2473,6 +2506,7 @@ def run_faults(lane, args):
                            lambda: scenario_mount_read_errors_calibration(lane, args))
     # each from a known start once a step has failed (#233): guiding on the kept calibration, or stopped
     for name, fn, guiding in (
+            ("mount connected before it was homed", lambda: scenario_mount_connected_before_home(lane), True),
             ("pulseguide errors while guiding", lambda: scenario_pulseguide_errors(lane), True),
             ("guide output off while guiding (#213)", lambda: scenario_guide_output_off(lane), True),
             ("3rd camera drop in a row while guiding (#103 reconnect)", lambda: scenario_third_drop(lane), True),

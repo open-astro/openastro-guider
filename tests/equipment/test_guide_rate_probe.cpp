@@ -33,6 +33,15 @@ TEST(GuideRateProbe, DriverErrorAtConnectIsReadAgain)
     EXPECT_TRUE(KeepReading(false, 0x500));
 }
 
+TEST(GuideRateProbe, CoordinatesOfAMountNotHomedYetAreReadAgain)
+{
+    // AlpacaBridge's 1280 for a Celestron CGX's declination before FindHome ("encoder reference is
+    // unknown; run FindHome"): ScopeAlpaca::Connect must not give up on the coordinates for it
+    EXPECT_TRUE(KeepReading(false, 1280));
+    // a mount with no coordinates at all is still not asked again
+    EXPECT_FALSE(KeepReading(false, 1024));
+}
+
 TEST(GuideRateProbe, NotConnectedTimeoutAndServerErrorsAreReadAgain)
 {
     EXPECT_TRUE(KeepReading(false, 0x407)); // NotConnected
