@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `build_dark_library` replaces the loaded darks only once every new dark is captured. It dropped them at the start with `clear_existing`, and replaced them one exposure at a time without, so a build that failed left the camera with no darks or a mix of old and new until the library was loaded again. The old and the new darks are now in memory together until the build ends. The file was, and is, written only at the end.
 
+### Fixed
+- An Alpaca mount connected before it was homed now reports its position once it is. `ScopeAlpaca` read the declination, right ascension and sidereal time once at connect and, on any failure, treated the mount as unable to report them until it was connected again. On a Celestron CGX (2026-12-29) AlpacaBridge answered `declination` with 0x500 ("encoder reference is unknown; run FindHome") as the guider connected at boot, a minute and a half before Home, so the calibration stored no declination and RA guiding away from it was not compensated: at Dec +33 the RA corrections came out about 16 % too small. Now only NotImplemented (0x400) or an HTTP 400/404 stops the reads, as for the guide rates in 3.1.0. A calibration made without a declination still needs to be done again. Tested by `test_guide_rate_probe` and a new scenario in the faults lane of the daemon e2e run.
+
 ## [3.1.0] - 2026-12-24
 
 ### Added
