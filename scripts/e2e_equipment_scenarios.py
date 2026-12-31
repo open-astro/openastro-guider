@@ -2015,7 +2015,8 @@ def scenario_telescope_latency(lane):
         durs = [d for d in (e.get("RADuration"), e.get("DECDuration")) if d]
         mt = e.get("MoveTime")
         if not durs:
-            expect(not mt, f"MoveTime {mt} for a GuideStep with no pulse: {strip(e)}")
+            # no request went out: one would take the latency. Not exactly 0, a busy runner reads 1 ms
+            expect((mt or 0) < lat, f"MoveTime {mt} for a GuideStep with no pulse: {strip(e)}")
             continue
         base = sum(max(d, lat) for d in durs)
         lo, hi = base + 3 * lat * len(durs) - 60, base + 4 * lat * len(durs) + 400

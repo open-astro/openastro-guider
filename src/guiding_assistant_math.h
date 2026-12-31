@@ -107,6 +107,7 @@ public:
     double RaDriftPxPerMin(double elapsedSecs) const; // net RA displacement rate
     double MaxRaRatePxPerSec() const; // fastest RA rate: the steepest line through a minute of samples
     bool MaxRaRateSignificant() const; // that rate is more than the seeing alone gives
+    bool MaxRaRateMeasured() const; // the rate is over enough of a minute to say that there is no drift
     double DecDriftPxPerMin() const; // linear-fit Dec drift, 0 until the samples span some time
     double AvgSnr() const;
     double AvgMass() const;
@@ -126,6 +127,8 @@ private:
     double m_lastRa;
     double m_lastTime;
     // the steepest line, and the longest stretch it is taken over until there is a full minute
+    static constexpr double RATE_WINDOW = 60.; // seconds
+    static constexpr double FULL_RATE_WINDOW = 0.8 * RATE_WINDOW; // from here on a stretch counts as a full one
     double m_maxRateRA;
     double m_maxRateSpan;
     unsigned int m_maxRateCount;
@@ -255,6 +258,7 @@ struct RecommendationInputs
     double smartDefaultDecMinMove = 0.;
     double raHighFreqRms = 0.;
     double maxRaRatePxPerSec = 0.; // 0 when it is not significant
+    bool raRateMeasured = true; // false: the run was too short to rule a drift out
     double decDriftPxPerMin = 0.;
     double polarAlignErrorArcmin = 0.;
     double avgSnr = 0.;
@@ -275,7 +279,8 @@ struct Recommendations
 {
     MinMoveRecs minMove = {};
     ExposureRange exposure = {};
-    double driftLimitingExposure = 0.; // 0: not limited by drift
+    double driftLimitingExposure = 0.; // 0: not limited by drift, or not known
+    bool driftUnknown = false; // no significant drift, in a run too short to rule one out
     bool recommendBinning = false;
     int binning = 0;
     bool recalibrate = false;

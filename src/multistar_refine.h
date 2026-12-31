@@ -21,6 +21,12 @@
  *  Stars that do not move at all, or not with the
  *  field, are dropped as hot pixels.
  *
+ *  The lock position is the primary's, so the others do not outvote it for long.
+ *  After MAX_PRIMARY_MISSES misses in a row its own offset is used, and after 10
+ *  the others get new references from it: spots that are fixed on the sensor can
+ *  outnumber the stars. And the references follow the primary slowly for as long
+ *  as it is used, or the field's zero would walk off with a slow field rotation.
+ *
  *  Refine works in place on the caller's star list (the primary at index 0) and
  *  is given the star finder, the position check and the Debug log, so it is
  *  tested on plain star records. Kept free of wx so it can be unit tested
@@ -62,7 +68,7 @@ struct State
     bool stabilizing = false;
     bool lockPositionMoved = false;
     StarNoise primaryNoise;
-    unsigned int primaryMissCount = 0;
+    unsigned int primaryMissCount = 0; // misses in a row
 };
 
 struct Result
@@ -82,6 +88,8 @@ double Median(std::vector<double> values); // of at least one
 
 constexpr double MAX_STAR_SIGMAS = 4.; // a star further than this from the field is a miss
 constexpr double MIN_STAR_SIGMA = 0.02; // px
+constexpr unsigned int MAX_PRIMARY_MISSES = 3; // in a row; then the primary's own offset is used
+constexpr double REFERENCE_FOLLOW_FRAMES = 200.; // the time constant of the references following the primary
 
 // The star's reference is where it is now, the field being at (fieldX, fieldY) from the lock position. frames: how many
 // of the REFERENCE_FRAMES it is averaged over that makes
@@ -109,6 +117,14 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
     Result res;
     double const primaryDistance = hypot(frame.offsetX, frame.offsetY);
 
+    // A frame on which no star is measured: the next one that is does not follow on the last
+    auto breakSteps = [&stars, &state]
+    {
+        state.primaryNoise.Break();
+        for (Star& star : stars)
+            star.noise.Break();
+    };
+
     distStats.AddValue(primaryDistance);
 
     if (distStats.GetCount() > 5)
@@ -129,7 +145,7 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
                 {
                     state.lockPositionMoved = false;
                     log("MultiStar: updating star positions after lock position change\n");
-                    state.primaryNoise.Break();
+                    breakSteps();
                     for (auto pGS = stars.begin() + 1; pGS != stars.end();)
                     {
                         double expectedX = frame.primaryX + pGS->offsetFromPrimary.X;
@@ -139,7 +155,6 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
                             found = find(*pGS, expectedX, expectedY, true);
                         else
                             found = find(*pGS, pGS->X, pGS->Y, true);
-                        pGS->noise.Break();
                         // It gets its new reference on the next frame it is found on. A lost star is looked for at its
                         // offsetFromPrimary location until then
                         pGS->referenceFrames = 0;
@@ -155,7 +170,10 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
         state.stabilizing = true; // get some data for primary star movement
 
     if (state.stabilizing || stars.size() < 2 || (frame.offsetX == 0. && frame.offsetY == 0.))
+    {
+        breakSteps();
         return res;
+    }
 
     // The offset of every star found, the primary first
     struct Measured
@@ -174,7 +192,8 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
     std::vector<std::string> info(1); // the Debug entries in the order of the list, the primary's only when it is a miss
     measured.push_back({ 0, frame.offsetX, frame.offsetY, frame.offsetX, frame.offsetY, 1., &state.primaryNoise, 0, false });
 
-    for (size_t i = 1; i < stars.size() && res.starsUsed < frame.maxStars;)
+    size_t i = 1;
+    while (i < stars.size() && res.starsUsed < frame.maxStars)
     {
         Star& star = stars[i];
         int const num = static_cast<int>(i);
@@ -224,6 +243,8 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
                              star.SNR / frame.primarySNR, nullptr, info.size() - 1, false });
         ++i;
     }
+    for (; i < stars.size(); ++i) // over maxStars, not measured
+        stars[i].noise.Break();
     for (Measured& m : measured) // now that no star is erased any more
         if (m.star > 0)
             m.noise = &stars[m.star].noise;
@@ -248,11 +269,11 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
         // Both are half their difference away, however large it is: judge it by the primary's own movement. The sigma
         // of a distance is 0.655 of the sigma on each axis.
         spread = distStats.GetSigma() / 0.655;
-    for (size_t i = 0; i < measured.size(); i++)
+    for (size_t k = 0; k < measured.size(); k++)
     {
-        Measured& m = measured[i];
+        Measured& m = measured[k];
         double const sigma = std::max(m.noise->Known() ? m.noise->Sigma() : spread, MIN_STAR_SIGMA);
-        m.used = distances[i] <= MAX_STAR_SIGMAS * sigma;
+        m.used = distances[k] <= MAX_STAR_SIGMAS * sigma;
     }
     // Two stars are equally far from their median, so it does not say which one is wrong: keep the primary
     if (measured.size() == 2)
@@ -274,28 +295,43 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
     double const meanX = sumWeights > 0. ? sumX / sumWeights : frame.offsetX;
     double const meanY = sumWeights > 0. ? sumY / sumWeights : frame.offsetY;
 
+    bool const primaryUsed = measured[0].used;
+    bool const primaryOutvoted = !primaryUsed && state.primaryMissCount >= 10; // this is the 11th in a row
     for (Measured& m : measured)
     {
         bool const primary = m.star == 0;
         unsigned int& missCount = primary ? state.primaryMissCount : stars[m.star].missCount;
-        m.noise->Add(m.movedX, m.movedY, fieldX, fieldY, m.used);
+        m.noise->Add(m.movedX, m.movedY, fieldX, fieldY, frame.offsetX, frame.offsetY, m.used);
         std::string flag = "U";
-        if (m.used)
+        if (!primary && primaryUsed)
         {
-            if (missCount > 0)
+            // The mean of the star's difference from the primary over the first frames becomes zero, and follows it slowly
+            // from there. A shift of the whole field does not change the difference.
+            Star& star = stars[m.star];
+            double frames = REFERENCE_FOLLOW_FRAMES;
+            if (m.used && star.referenceFrames < REFERENCE_FRAMES)
+                frames = ++star.referenceFrames;
+            star.referenceOffset.X -= (m.dX - frame.offsetX) / frames;
+            star.referenceOffset.Y -= (m.dY - frame.offsetY) / frames;
+        }
+        if (!primary && primaryOutvoted)
+        {
+            // The primary's reference is the lock position, so it is the others' that are wrong
+            SetReference(stars[m.star], frame.offsetX, frame.offsetY, 1);
+            m.noise->Clear();
+            missCount = 0;
+            flag = "R";
+        }
+        else if (m.used)
+        {
+            if (primary)
+                missCount = 0;
+            else if (missCount > 0)
                 --missCount;
-            if (!primary && measured[0].used && stars[m.star].referenceFrames < REFERENCE_FRAMES)
-            {
-                // The mean of the star's difference from the primary over the frames so far becomes zero
-                Star& star = stars[m.star];
-                ++star.referenceFrames;
-                star.referenceOffset.X -= (m.dX - frame.offsetX) / star.referenceFrames;
-                star.referenceOffset.Y -= (m.dY - frame.offsetY) / star.referenceFrames;
-            }
         }
         else if (++missCount > 10)
         {
-            // Its reference or its noise is wrong: take both again. The primary's reference is the lock position.
+            // Its reference or its noise is wrong: take both again
             if (!primary)
                 SetReference(stars[m.star], meanX, meanY, REFERENCE_FRAMES);
             m.noise->Clear();
@@ -313,7 +349,9 @@ Result Refine(std::vector<Star>& stars, const Frame& frame, State& state, Descri
         secondaryInfo += s;
     log(secondaryInfo + "\n");
 
-    if (validStars > 0)
+    if (primaryOutvoted || state.primaryMissCount > MAX_PRIMARY_MISSES)
+        log("MultiStar: the primary star is far from the others for too long, using its own offset\n");
+    else if (validStars > 0)
     {
         res.offsetX = meanX;
         res.offsetY = meanY;

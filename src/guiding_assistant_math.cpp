@@ -128,7 +128,6 @@ void Accumulator::AddSample(const Sample& s)
 
     // The fastest RA movement: the steepest line through a minute of samples. From one sample to the next it is mostly
     // seeing (#354). Until there is a full minute, the longest stretch so far gives the rate.
-    const double RATE_WINDOW = 60.; // seconds
     if (!first && !FollowsOn(m_lastTime, s.time))
         m_raWindow.ClearAll();
     m_raWindow.AddGuideInfo(time, s.ra, 0);
@@ -140,8 +139,8 @@ void Accumulator::AddSample(const Sample& s)
         double slope, intcpt;
         m_raWindow.GetLinearFitResults(&slope, &intcpt);
         double const rate = FiniteOrZero(fabs(slope));
-        bool const full = span >= 0.8 * RATE_WINDOW;
-        bool const hadFull = m_maxRateSpan >= 0.8 * RATE_WINDOW;
+        bool const full = span >= FULL_RATE_WINDOW;
+        bool const hadFull = MaxRaRateMeasured();
         if (full && hadFull ? rate > m_maxRateRA : span > m_maxRateSpan)
         {
             m_maxRateRA = rate;
@@ -215,6 +214,11 @@ bool Accumulator::MaxRaRateSignificant() const
         return false;
     double const slopeError = RaHighFreqRms() * sqrt(12. / m_maxRateCount) / m_maxRateSpan;
     return m_maxRateRA > 5. * slopeError;
+}
+
+bool Accumulator::MaxRaRateMeasured() const
+{
+    return m_maxRateSpan >= FULL_RATE_WINDOW;
 }
 
 double Accumulator::DecDriftPxPerMin() const
@@ -493,6 +497,7 @@ Recommendations Recommend(const AxisStats& decAxis, const RecommendationInputs& 
 
     r.exposure = RecommendExposure(in.raHighFreqRms, in.maxRaRatePxPerSec, in.hpEncoders);
     r.driftLimitingExposure = DriftLimitingExposure(r.minMove.ra, in.maxRaRatePxPerSec);
+    r.driftUnknown = r.driftLimitingExposure <= 0. && !in.raRateMeasured;
 
     // Binning opportunity if image scale is < 0.5
     r.recommendBinning = in.pxScale < 0.5 && in.currBinning < in.maxBinning;

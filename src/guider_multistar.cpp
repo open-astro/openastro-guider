@@ -534,6 +534,13 @@ bool GuiderMultiStar::RefineOffset(const usImage *pImage, GuiderOffset *pOffset)
                 refined = true;
             }
         }
+        else
+        {
+            // paused, settling or guiding off: the next frame that is refined does not follow on the last one
+            m_primaryNoise.Break();
+            for (GuideStar& star : m_guideStars)
+                star.noise.Break();
+        }
     }
     catch (const wxString& msg)
     {

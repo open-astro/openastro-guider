@@ -477,6 +477,39 @@ TEST(GuideHistory, ResetRmsStartsRmsAndPeakOverAndKeepsTheSteps)
     EXPECT_EQ(gh.History().size(), steps + 10);
 }
 
+TEST(GuideHistory, ResetRmsWaitsUntilTheStarIsBack)
+{
+    // #354: a Guiding Assistant run that started while guiding keeps the lock position, so its first guided steps still
+    // read the drift and bring the star back
+    GuideHistory gh(50, 400, 100, 0);
+    gh.ResetRms(0.5);
+    for (double ra = 6.0; ra > 0.5; ra *= 0.6)
+    {
+        gh.AppendData(MakeStep(ra, 0.0), false);
+        ASSERT_DOUBLE_EQ(gh.Stats().ra_peak, 0.0) << ra;
+    }
+    unsigned int const back = gh.Stats().nr;
+    EXPECT_EQ(back, 5u); // they are in the count
+    for (double ra : { 0.4, -0.2, 0.9 }) // the last is a real guiding error, over the limit
+        gh.AppendData(MakeStep(ra, 0.1), false);
+    EXPECT_NEAR(gh.Stats().ra_peak, 0.9, 1e-12);
+    EXPECT_GT(gh.Stats().rms_ra, 0.4);
+
+    // a star that does not come back is guiding too, after a while
+    gh.ResetRms(0.5);
+    for (int i = 0; i < GuideHistory::MaxStepsBack; i++)
+        gh.AppendData(MakeStep(0.0, 3.0), false);
+    EXPECT_DOUBLE_EQ(gh.Stats().dec_peak, 0.0);
+    gh.AppendData(MakeStep(0.0, 3.0), false);
+    EXPECT_NEAR(gh.Stats().dec_peak, 3.0, 1e-12);
+
+    // the reset at a guiding start waits for nothing
+    gh.ResetRms(0.5);
+    gh.ResetRms();
+    gh.AppendData(MakeStep(2.0, 0.0), false);
+    EXPECT_NEAR(gh.Stats().ra_peak, 2.0, 1e-12);
+}
+
 TEST(GuideHistory, ResetDataClearsEverythingButTheSizes)
 {
     GuideHistory gh(5, 20, 10, kTimeBase);

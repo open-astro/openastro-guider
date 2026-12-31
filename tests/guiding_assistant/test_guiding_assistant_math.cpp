@@ -227,6 +227,17 @@ TEST(GuidingAssistantAccumulator, MaxRaRateIsTheMountsNotTheSeeings)
         }
 }
 
+TEST(GuidingAssistantAccumulator, MaxRaRateIsMeasuredOverMostOfAMinute)
+{
+    Accumulator acc;
+    acc.Reset(2.0);
+    for (int i = 0; i <= 40; i++)
+    {
+        acc.AddSample(MakeSample(i, 2.0, 0.1 * (i % 2), 0.0));
+        EXPECT_EQ(acc.MaxRaRateMeasured(), i >= 24) << 2 * i << " s"; // 48 s
+    }
+}
+
 TEST(GuidingAssistantAccumulator, ResetClearsEverything)
 {
     Accumulator acc;
@@ -696,6 +707,20 @@ RecommendationInputs BaseInputs()
     return in;
 }
 } // namespace
+
+TEST(GuidingAssistantRecommend, NoDriftIsOnlySaidAfterALongEnoughRun)
+{
+    // #354: a run stopped after five samples said "not limited by drift" of a mount that drifts
+    RecommendationInputs in = BaseInputs();
+    in.raRateMeasured = false;
+    EXPECT_FALSE(Recommend(JitterDecAxis(120, 0.2), in).driftUnknown); // a significant drift is known
+    in.maxRaRatePxPerSec = 0.;
+    Recommendations r = Recommend(JitterDecAxis(120, 0.2), in);
+    EXPECT_TRUE(r.driftUnknown);
+    EXPECT_DOUBLE_EQ(r.driftLimitingExposure, 0.);
+    in.raRateMeasured = true;
+    EXPECT_FALSE(Recommend(JitterDecAxis(120, 0.2), in).driftUnknown);
+}
 
 TEST(GuidingAssistantRecommend, QuietSessionRecommendsMinMoveAndExposureOnly)
 {

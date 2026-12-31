@@ -323,11 +323,16 @@ TEST(MultistarRefine, MissesAndTheReferenceResetAfterTen)
         EXPECT_FALSE(r.refined); // nothing averaged
         EXPECT_EQ(f.Find(1)->missCount, i);
         EXPECT_EQ(f.log.size(), 1u);
-        EXPECT_EQ(f.log[0], "MultiStar: [#1 20.00,0.50,0.00,M" + std::to_string(i) + "] \n");
+        // its reference follows the primary meanwhile, by 1/200 of the difference a frame
+        double const left = pow(1. - 1. / multistar_refine::REFERENCE_FOLLOW_FRAMES, i - 1.);
+        EXPECT_EQ(
+            f.log[0],
+            multistar_refine::StarUse(1, 1.4 + 18.6 * left, 0.5 * left, 0., "M" + std::to_string(i)).insert(0, "MultiStar: ") +
+                "\n");
     }
     f.log.clear();
     f.Run(1.4, 0.);
-    EXPECT_EQ(f.log[0], "MultiStar: [#1 20.00,0.50,0.00,R] \n");
+    EXPECT_EQ(f.log[0], "MultiStar: [#1 19.09,0.48,0.00,R] \n");
     EXPECT_EQ(f.Find(1)->missCount, 0u);
     // referenced to where it is now, the field being at the primary's offset: the field's zero does not move
     EXPECT_DOUBLE_EQ(f.Find(1)->referencePoint.X, 120.);
@@ -441,6 +446,77 @@ TEST(MultistarRefine, PrimaryFarFromTheFieldIsLeftOut)
     EXPECT_EQ(f.log[0].substr(0, 38), "MultiStar: [#0 3.00,0.20,0.00,M1] [#1 ");
 }
 
+TEST(MultistarRefine, ThePrimaryIsNotOutvotedForLong)
+{
+    // Three spots that stay where they are while the primary walks off the lock: their field reads about zero. After three
+    // frames the primary's own offset is used, and on the 11th the spots get new references from it.
+    Fixture f;
+    for (int id = 1; id <= 3; id++)
+        f.AddStar(id, 100. * id, 100);
+    double const jitter[] = { 0.01, -0.02, 0.015 };
+    for (int i = 1; i <= 11; i++)
+    {
+        for (int id = 1; id <= 3; id++)
+            f.Move(id, jitter[(id + i) % 3], jitter[(id + 2 * i) % 3]);
+        multistar_refine::Result r = f.Run(1.5, 0.);
+        ASSERT_EQ(r.refined, i <= 3) << "frame " << i;
+        if (r.refined)
+            EXPECT_NEAR(r.offsetX, 0., 0.05);
+        else
+            EXPECT_EQ(f.log.back(), "MultiStar: the primary star is far from the others for too long, using its own offset\n");
+    }
+    EXPECT_EQ(f.state.primaryMissCount, 0u);
+    for (int id = 1; id <= 3; id++)
+        EXPECT_DOUBLE_EQ(f.Find(id)->referenceOffset.X, 1.5);
+}
+
+TEST(MultistarRefine, FramesWithoutAMeasurementAreNotOneStep)
+{
+    // The first frame after a stabilisation period, or after one with no primary offset, is no step from the last one
+    // that was measured: it says nothing about the noise. Nor is it for a star that was over maxStars meanwhile.
+    enum Gap
+    {
+        None,
+        Stabilising,
+        NoOffset,
+        MaxStars
+    };
+    for (Gap gap : { None, Stabilising, NoOffset, MaxStars })
+    {
+        Fixture f;
+        f.AddStar(1, 100, 100);
+        f.AddStar(2, 200, 100);
+        auto frame = [&f](int i)
+        {
+            f.Move(1, 0.5 + 0.03 * (i % 2), 0.02);
+            f.Move(2, 0.55, 0.03 * (i % 3) + 0.01);
+            return f.Run(0.52, 0.01 * (i % 4) + 0.01).refined;
+        };
+        for (int i = 0; i < 10; i++)
+            ASSERT_TRUE(frame(i));
+        double const primary = f.state.primaryNoise.Sigma(), star = f.Find(2)->noise.Sigma();
+        if (gap == Stabilising)
+        {
+            f.state.stabilizing = true;
+            EXPECT_FALSE(f.Run(9., 0.).refined);
+            ASSERT_TRUE(f.state.stabilizing);
+            f.state.stabilizing = false;
+        }
+        else if (gap == NoOffset)
+            EXPECT_FALSE(f.Run(0., 0.).refined);
+        else if (gap == MaxStars)
+        {
+            f.frame.maxStars = 2;
+            EXPECT_TRUE(frame(10));
+            f.frame.maxStars = 9;
+        }
+        ASSERT_TRUE(frame(11));
+        if (gap != MaxStars) // the primary is measured there
+            EXPECT_EQ(f.state.primaryNoise.Sigma() == primary, gap != None) << gap;
+        EXPECT_EQ(f.Find(2)->noise.Sigma() == star, gap != None) << gap;
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // A simulated field with a known true offset (#343)
 // ---------------------------------------------------------------------------------------------------------------
@@ -518,7 +594,7 @@ struct Field
             return true;
         };
         multistar_refine::Result r = multistar_refine::Refine(
-            stars, frame, state, stats, find, [](double, double) { return true; }, [](const std::string&) {});
+            stars, frame, state, stats, find, [](double, double) { return true; }, [](const std::string&) { });
         return r.refined ? Point { r.offsetX, r.offsetY } : Point { frame.offsetX, frame.offsetY };
     }
 };
@@ -644,6 +720,127 @@ TEST(MultistarTruth, ALockMoveKeepsTheFieldsOffset)
         EXPECT_FALSE(field.state.lockPositionMoved);
     }
     EXPECT_NEAR(sum / FIELDS, 0.2, 0.01);
+}
+
+namespace
+{
+// A closed guiding loop over a field that can turn, with spots that are fixed on the sensor. sigma: each star's own noise,
+// px per axis, the primary first
+struct Loop
+{
+    std::vector<double> sigma;
+    std::vector<bool> fixed;
+    double turn = 0.; // rad per frame, about the image centre
+    double periodic = 0.; // px, a period of 240 frames
+    double seeing = 0.; // px, the whole field's per frame
+
+    // The primary's true distance from the lock at its largest; the ids still in the list
+    double Run(uint64_t seed, int frames, std::vector<int> *left = nullptr) const
+    {
+        std::mt19937_64 rng(seed);
+        std::normal_distribution<double> normal(0., 1.);
+        std::vector<TestStar> stars;
+        std::vector<Point> sky, seen(sigma.size());
+        for (size_t i = 0; i < sigma.size(); i++)
+        {
+            sky.push_back({ -500. + (i * 389) % 1000, -400. + (i * 263) % 800 });
+            TestStar s;
+            s.id = static_cast<int>(i);
+            s.SNR = 1.4 / std::max(sigma[i], 0.02);
+            s.X = s.referencePoint.X = sky[i].X + (i ? sigma[i] * normal(rng) : 0.);
+            s.Y = s.referencePoint.Y = sky[i].Y + (i ? sigma[i] * normal(rng) : 0.);
+            s.offsetFromPrimary = { sky[i].X - sky[0].X, sky[i].Y - sky[0].Y };
+            stars.push_back(s);
+        }
+        multistar_refine::State state;
+        state.stabilizing = state.lockPositionMoved = true; // as guiding starts
+        DescriptiveStats stats;
+        Point corrected;
+        double worst = 0.;
+        for (int n = 0; n < frames; n++)
+        {
+            double const c = cos(turn * n), s = sin(turn * n);
+            double const x = periodic * sin(2. * M_PI * n / 240.) - corrected.X, y = 0.001 * n - corrected.Y;
+            double const seeingX = seeing * normal(rng), seeingY = seeing * normal(rng);
+            for (size_t i = 0; i < sky.size(); i++)
+            {
+                seen[i] = { sky[i].X + sigma[i] * normal(rng), sky[i].Y + sigma[i] * normal(rng) };
+                if (fixed.empty() || !fixed[i])
+                {
+                    seen[i].X += sky[i].X * (c - 1.) - sky[i].Y * s + x + seeingX;
+                    seen[i].Y += sky[i].X * s + sky[i].Y * (c - 1.) + y + seeingY;
+                }
+            }
+            multistar_refine::Frame frame;
+            frame.primaryX = seen[0].X;
+            frame.primaryY = seen[0].Y;
+            frame.primarySNR = stars[0].SNR;
+            frame.offsetX = seen[0].X - sky[0].X;
+            frame.offsetY = seen[0].Y - sky[0].Y;
+            frame.maxStars = 9;
+            frame.stabilitySigmaX = 5;
+            auto find = [&seen](TestStar& star, double fx, double fy, bool)
+            {
+                Point const p = seen[star.id];
+                if (hypot(p.X - fx, p.Y - fy) > 15.) // the search region
+                    return false;
+                star.X = p.X;
+                star.Y = p.Y;
+                return true;
+            };
+            multistar_refine::Result r = multistar_refine::Refine(
+                stars, frame, state, stats, find, [](double, double) { return true; }, [](const std::string&) { });
+            corrected.X += 0.7 * (r.refined ? r.offsetX : frame.offsetX);
+            corrected.Y += 0.7 * (r.refined ? r.offsetY : frame.offsetY);
+            if (n > 50)
+                worst = std::max(worst, hypot(sky[0].X * (c - 1.) - sky[0].Y * s + x, sky[0].X * s + sky[0].Y * (c - 1.) + y));
+        }
+        if (left)
+            for (const TestStar& s : stars)
+                left->push_back(s.id);
+        return worst;
+    }
+};
+} // namespace
+
+TEST(MultistarTruth, SpotsFixedOnTheSensorDoNotRunTheGuidingAway)
+{
+    // Two spots and the main star: the spots are the majority, and outvoted the star until it was 100 px away
+    Loop loop;
+    loop.sigma = { 0.1, 0.02, 0.02 };
+    loop.fixed = { false, true, true };
+    for (double seeing : { 0., 0.1 })
+        for (int seed = 1; seed <= 50; seed++)
+        {
+            loop.seeing = seeing;
+            EXPECT_LT(loop.Run(seed, 600), 2.) << "seed " << seed << ", seeing " << seeing;
+        }
+}
+
+TEST(MultistarTruth, ASlowlyTurningFieldKeepsThePrimaryOnTheLock)
+{
+    // Four hours of 2 s frames with a polar error of 20': the references are taken once, so without following the primary
+    // the field's zero walked 5 px off the lock
+    Loop loop;
+    loop.sigma = std::vector<double>(9, 0.12);
+    loop.turn = 20. / 60. * M_PI / 180. * 15.04 * M_PI / 180. * 2. / 3600.;
+    loop.periodic = 1.5;
+    for (int seed = 1; seed <= 4; seed++)
+        EXPECT_LT(loop.Run(seed, 7200), 0.8) << "seed " << seed;
+}
+
+TEST(MultistarTruth, ABrightStarIsNotTakenForAHotPixelOnAStillSky)
+{
+    // Two bright stars and seven faint ones: the field's figure moves by the faint ones' noise, more than star 1 does
+    Loop loop;
+    for (double snr : { 70., 60., 12., 11., 10., 9., 8., 7., 6. })
+        loop.sigma.push_back(1.4 / snr);
+    for (int seed = 1; seed <= 50; seed++)
+    {
+        std::vector<int> left;
+        loop.Run(seed, 1500, &left);
+        EXPECT_EQ(std::count(left.begin(), left.end(), 1), 1) << "seed " << seed;
+    }
 }
 
 TEST(MultistarTruth, GuidesBetterThanOneStar)

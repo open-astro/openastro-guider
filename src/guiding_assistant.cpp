@@ -168,6 +168,8 @@ static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& s
 
 static wxString FormatDriftLimitingExposure(const ga_math::Recommendations& recs)
 {
+    if (recs.driftUnknown)
+        return _("run too short to tell");
     return recs.driftLimitingExposure <= 0.0 ? _("not limited by drift")
                                              : wxString::Format("%6.1f %s ", recs.driftLimitingExposure, _("s"));
 }
@@ -238,6 +240,7 @@ static ga_math::Recommendations ComputeGARecommendations(const ga_math::Accumula
         GuideAlgorithm::SmartDefaultMinMove(pFrame->GetFocalLength(), pCamera->GetCameraPixelSize(), pCamera->GetBinning());
     in.raHighFreqRms = stats.RaHighFreqRms();
     in.maxRaRatePxPerSec = stats.MaxRaRateSignificant() ? stats.MaxRaRatePxPerSec() : 0.;
+    in.raRateMeasured = stats.MaxRaRateMeasured();
     in.decDriftPxPerMin = stats.DecDriftPxPerMin();
     in.polarAlignErrorArcmin = GAPolarAlignError(stats);
     in.avgSnr = stats.AvgSnr();
@@ -297,7 +300,7 @@ static std::vector<GARecommendation> BuildGARecommendations(const ga_math::Recom
     if (!pMount->HasHPEncoders())
     {
         wxString msg = wxString::Format(_("Use exposure times in the range of %.1fs to %.1fs"), r.exposure.min, r.exposure.max);
-        if (r.driftLimitingExposure <= 0.)
+        if (r.driftLimitingExposure <= 0. && !r.driftUnknown)
             msg += _(" (not limited by drift)");
         recs.push_back({ "Exp", msg });
     }
@@ -686,9 +689,10 @@ static void HeadlessGARestore()
             pSecondaryMount->SetGuidingEnabled(s_ga.saveSecondaryMountEnabled);
 
         s_ga.guideOutputDisabled = false;
-        // The star's drift during the run is not guiding: it would stay in get_guide_history's rms for 100 steps (#354)
+        // The star's drift during the run is not guiding: it would stay in get_guide_history's rms for 100 steps (#354).
+        // Nor are the steps that bring it back to the lock position, so the rms starts when it is there.
         if (pFrame->pGuideHistory)
-            pFrame->pGuideHistory->ResetRms();
+            pFrame->pGuideHistory->ResetRms(std::max(0.5, 3. * s_ga.stats.TotalHighFreqRms()));
         // Guiding goes on with the same star and lock position, the secondary stars found again (#187); when the
         // run ended looping, this may force an auto-find to refresh secondary star data
         pFrame->pGuider->SetMultiStarMode(s_ga.origMultistarMode);
