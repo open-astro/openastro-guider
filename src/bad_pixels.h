@@ -24,6 +24,11 @@ struct BadPx
 // Sorted, faintest first. A vector, not a set: a dark with few hot pixels has most of the sensor in it, as noise.
 typedef std::vector<BadPx> BadPxList;
 
+// How far a pixel of a dark can be from the median around it by noise alone, so a defect is further than this: 5 sigma
+// of dark - filtered over count pixels, and at least one step of the picture's values. The noise is measured on that
+// difference, not on the dark, whose spread also has its gradient and amp glow in it. Defects do not count as noise.
+int NoiseFloor(const unsigned short *dark, const unsigned short *filtered, int count);
+
 // The pixels of a width x height dark more than thresh above (hot) or below (cold) the same pixel of the
 // median-filtered dark
 void FindBadPixels(const unsigned short *dark, const unsigned short *filtered, int width, int height, int thresh,
