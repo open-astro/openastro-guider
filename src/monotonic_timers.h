@@ -13,7 +13,8 @@
  *  does the guide and dither settle (settle_tracker.cpp, #257). The
  *  timers take the time from their caller, so they are tested on an injected
  *  clock. RunTimer (#235) times the headless Guiding Assistant's sampling and
- *  the backlash measurement's north moves; it reads the clock itself, or takes
+ *  the backlash measurement's north moves, and the lock position that follows
+ *  a comet (ShiftPoint, #358); it reads the clock itself, or takes
  *  it from its caller to be tested on an injected clock. Kept free of wx so it
  *  can be unit tested
  *  (tests/guiding/test_monotonic_timers.cpp).

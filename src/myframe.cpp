@@ -1220,15 +1220,23 @@ bool MyFrame::Dither(double amount, bool raOnly)
         {
             // DITHER_RANDOM; #173: its own generator, so a start does not repeat the last start's dithers
             m_ditherRandom.GetDither(amount, raOnly, &dRa, &dDec);
+            pGuider->GetDitherOffset().KeepNear(amount, &dRa, &dDec); // #358
         }
 
         Debug.Write(wxString::Format("dither: size=%.2f, dRA=%.2f dDec=%.2f\n", amount, dRa, dDec));
 
-        bool err = pGuider->MoveLockPosition(PHD_Point(dRa, dDec));
+        PHD_Point applied;
+        bool err = pGuider->MoveLockPosition(PHD_Point(dRa, dDec), &applied);
         if (err)
         {
             throw ERROR_INFO("move lock failed");
         }
+
+        // what is reported is the dither that was made, not the one asked for (#358)
+        if (applied.X != dRa || applied.Y != dDec)
+            Debug.Write(wxString::Format("dither: near the frame's edge, made dRA=%.2f dDec=%.2f\n", applied.X, applied.Y));
+        dRa = applied.X;
+        dDec = applied.Y;
 
         StatusMsg(wxString::Format(_("Dither by %.2f,%.2f"), dRa, dDec));
         GuideLog.NotifyGuidingDithered(pGuider, dRa, dDec);

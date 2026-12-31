@@ -36,6 +36,8 @@
 #ifndef POINT_H_INCLUDED
 #define POINT_H_INCLUDED
 
+#include "monotonic_timers.h"
+
 class PHD_Point
 {
     bool m_valid;
@@ -186,7 +188,8 @@ class ShiftPoint : public PHD_Point
     PHD_Point m_rate; // rate of change (per second)
     double m_x0 = 0.; // initial x position
     double m_y0 = 0.; // initial y position
-    wxLongLong_t m_t0 = 0; // initial time (seconds)
+    // since the initial position; not the wall clock, which moves by minutes when a Pi without an RTC gets its time (#358)
+    monotonic_timers::RunTimer m_shiftTimer;
 
 public:
     ShiftPoint() { }
@@ -203,7 +206,7 @@ public:
         {
             m_x0 = X;
             m_y0 = Y;
-            m_t0 = ::wxGetUTCTimeMillis().GetValue();
+            m_shiftTimer.Start();
         }
     }
 
@@ -213,7 +216,7 @@ public:
     {
         if (IsValid() && m_rate.IsValid())
         {
-            double dt = (double) (::wxGetUTCTimeMillis().GetValue() - m_t0) / 1000.;
+            double dt = m_shiftTimer.ElapsedS();
             X = m_x0 + m_rate.X * dt;
             Y = m_y0 + m_rate.Y * dt;
         }
