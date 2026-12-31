@@ -27,4 +27,10 @@
 std::vector<double> GPHyperparametersWithPeriodLength(std::vector<double> current, double pk_length_scale,
                                                       double period_length);
 
+// How far a dither moves the gear time, in seconds, for GaussianProcessGuider::GuidingDithered with a rate of 1 (#353).
+// lockMoveX is the lock position's move along the mount's X axis in px, raRate the RA guide rate at 1x sidereal in px/s.
+// A West pulse, which turns the worm forward, moves the star against +X (calibration_run.cpp), so following a lock
+// that moved to +X takes East pulses, which turn the worm back.
+double GearTimeOfLockMove(double lockMoveX, double raRate);
+
 #endif

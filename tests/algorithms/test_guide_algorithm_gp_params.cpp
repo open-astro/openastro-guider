@@ -160,3 +160,10 @@ TEST(GPParams, ALengthScaleOverHalfTheOldPeriodIsKept)
         EXPECT_NEAR(after[PKSignalVariance], kPKSignalVariance, 1e-9) << c.oldPeriod;
     }
 }
+
+TEST(GPParams, ALockMoveToPlusXTurnsTheWormBack)
+{
+    // 7.5 px/s at 1x sidereal: 5 px are 0.67 s of the worm. +X takes East pulses
+    EXPECT_NEAR(GearTimeOfLockMove(5., 7.5), -5. / 7.5, 1e-12);
+    EXPECT_NEAR(GearTimeOfLockMove(-5., 7.5), 5. / 7.5, 1e-12);
+}

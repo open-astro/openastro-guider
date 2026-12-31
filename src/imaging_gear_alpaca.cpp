@@ -10,6 +10,7 @@
 #include "imaging_gear_alpaca.h"
 #include "imaging_gear_poller.h"
 #include "alpaca_client.h"
+#include "alpaca_errors.h"
 
 #ifdef GUIDE_ALPACA
 # include "scope_alpaca.h"
@@ -28,12 +29,15 @@ const long READ_TIMEOUT_MS = 2000;
 class AlpacaGearReader : public ImagingGear::Reader
 {
     AlpacaClient m_client;
+    bool m_notConnected = false; // the last read failed with NotConnected
 
     // the Value of a GET, or null when the driver reports an error
     const json_value *Value(const std::string& path, JsonParser& parser)
     {
-        long errorCode = 0;
-        if (!m_client.Get(wxString(path), parser, &errorCode))
+        AlpacaErrors::CallError error;
+        const bool ok = m_client.Get(wxString(path), parser, nullptr, nullptr, nullptr, &error);
+        m_notConnected = !ok && error.alpacaError == AlpacaErrors::kNotConnected;
+        if (!ok)
             return nullptr;
         const json_value *root = parser.Root();
         if (!root || root->type != JSON_OBJECT)
@@ -56,6 +60,7 @@ public:
     {
         m_client.SetTimeoutMs(READ_TIMEOUT_MS, READ_TIMEOUT_MS);
         m_client.SetLogRequests(false);
+        m_client.SetLogNotConnected(false); // the poller logs it once a device
         m_client.SetGetAttempts(1); // a dropped connection must not stretch a read past the timeout
     }
 
@@ -176,6 +181,8 @@ public:
         }
         return true;
     }
+
+    bool NotConnected() const override { return m_notConnected; }
 };
 
 std::unique_ptr<ImagingGear::Poller> s_poller;
@@ -214,7 +221,8 @@ void Start()
     timing.fast = std::chrono::milliseconds(2000);
     s_poller.reset(new ImagingGear::Poller([](const std::string& host, long port)
                                            { return std::unique_ptr<ImagingGear::Reader>(new AlpacaGearReader(host, port)); },
-                                           timing));
+                                           timing, true, [](const std::string& line)
+                                           { Debug.Write(wxString::FromUTF8(AlpacaErrors::OneLine(line)) + "\n"); }));
     EquipmentChanged();
 }
 

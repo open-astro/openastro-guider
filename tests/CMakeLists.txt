@@ -760,6 +760,18 @@ set_property(TARGET test_guide_algorithm_gp_params PROPERTY FOLDER "Unit tests")
 add_test(NAME test_guide_algorithm_gp_params COMMAND test_guide_algorithm_gp_params)
 
 ############################################################################
+# test_gp_long_session  --  the Predictive PEC guider (contrib GPGuider
+# target) over a nine hour session and after its gear time was offset by a
+# dither or a new target (#353), on a test clock. No wx coupling.
+############################################################################
+add_executable(test_gp_long_session
+  ${PHD_TESTS_DIR}/algorithms/test_gp_long_session.cpp
+)
+target_link_libraries(test_gp_long_session PRIVATE phd_test_common GPGuider)
+set_property(TARGET test_gp_long_session PROPERTY FOLDER "Unit tests")
+add_test(NAME test_gp_long_session COMMAND test_gp_long_session)
+
+############################################################################
 # test_edge_allowance  --  edge_allowance.cpp: how far beyond the search
 # region auto-select keeps a star from the frame edge, including a guide
 # with recalibrate: true on a calibrated mount (#140). std-only.
