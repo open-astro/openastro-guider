@@ -184,43 +184,6 @@ double DescriptiveStats::GetMaxDelta()
         return 0.;
 }
 
-// Applies a high-pass filter to a stream of data, one sample point at a time.  Samples are not retained, client can use
-// DescriptiveStats or AxisStats on the filtered data values
-HighPassFilter::HighPassFilter(double CutoffPeriod, double SamplePeriod)
-{
-    alphaCutoff = CutoffPeriod / (CutoffPeriod + std::max(1.0, SamplePeriod));
-    Reset();
-}
-
-// Add a raw data value, get an updated value for HPF
-double HighPassFilter::AddValue(double NewVal)
-{
-    if (count == 0)
-    {
-        // first point
-        hpfResult = NewVal;
-    }
-    else
-    {
-        hpfResult = alphaCutoff * (hpfResult + NewVal - prevVal);
-    }
-    prevVal = NewVal;
-    ++count;
-    return hpfResult;
-}
-
-double HighPassFilter::GetCurrentHPF()
-{
-    return hpfResult;
-}
-
-void HighPassFilter::Reset()
-{
-    count = 0;
-    prevVal = 0.;
-    hpfResult = 0.;
-}
-
 // Applies a low-pass filter to a stream of data, one sample point at a
 // time.  Samples are not retained, client can use DescriptiveStats or
 // AxisStats on the filtered data values

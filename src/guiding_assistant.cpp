@@ -116,7 +116,8 @@ static wxString FormatResultCell(double pxVal, double asVal, const wxString& uni
 }
 
 // The live measurement as the dialog displays it (and logs it / saves it in the GA history).
-// The star-motion fields are only filled once there are at least 2 samples.
+// The star-motion fields are only filled once there are at least 2 samples; DriftLimitingExposure is not, it needs the
+// recommended min-move (FormatDriftLimitingExposure).
 static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& startStr, wxLongLong_t elapsedMs, GADetails *d)
 {
     wxString SEC(_("s"));
@@ -160,17 +161,15 @@ static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& s
         double raDriftRate = stats.RaDriftPxPerMin(elapsedSecs);
         d->RADriftRate = FormatResultCell(raDriftRate, raDriftRate * pxscale, PXPERMIN, ARCSECPERMIN);
         d->RAMaxDriftRate = FormatResultCell(maxRateRA, maxRateRA * pxscale, PXPERSEC, ARCSECPERSEC);
-        d->DriftLimitingExposure = maxRateRA <= 0.0
-            ? _(" ")
-            : wxString::Format("%6.1f %s ", 1.3 * rarms / maxRateRA, SEC); // Will get revised when min-move is computed
         d->DecDriftRate = FormatResultCell(decDriftPerMin, decDriftPerMin * pxscale, PXPERMIN, ARCSECPERMIN);
         d->PAError = wxString::Format(">= %.1f %s", alignmentError, ARCMIN);
     }
 }
 
-static wxString FormatRefinedDriftLimitingExposure(const ga_math::Recommendations& recs)
+static wxString FormatDriftLimitingExposure(const ga_math::Recommendations& recs)
 {
-    return recs.driftLimitingExposure <= 0.0 ? _(" ") : wxString::Format("%6.1f %s ", recs.driftLimitingExposure, _("s"));
+    return recs.driftLimitingExposure <= 0.0 ? _("not limited by drift")
+                                             : wxString::Format("%6.1f %s ", recs.driftLimitingExposure, _("s"));
 }
 
 // Dump the raw statistics to the debug and guide logs
@@ -238,7 +237,7 @@ static ga_math::Recommendations ComputeGARecommendations(const ga_math::Accumula
     in.smartDefaultDecMinMove =
         GuideAlgorithm::SmartDefaultMinMove(pFrame->GetFocalLength(), pCamera->GetCameraPixelSize(), pCamera->GetBinning());
     in.raHighFreqRms = stats.RaHighFreqRms();
-    in.maxRaRatePxPerSec = stats.MaxRaRatePxPerSec();
+    in.maxRaRatePxPerSec = stats.MaxRaRateSignificant() ? stats.MaxRaRatePxPerSec() : 0.;
     in.decDriftPxPerMin = stats.DecDriftPxPerMin();
     in.polarAlignErrorArcmin = GAPolarAlignError(stats);
     in.avgSnr = stats.AvgSnr();
@@ -296,9 +295,12 @@ static std::vector<GARecommendation> BuildGARecommendations(const ga_math::Recom
 
     // Always make a recommendation on exposure times
     if (!pMount->HasHPEncoders())
-        recs.push_back(
-            { "Exp",
-              wxString::Format(_("Use exposure times in the range of %.1fs to %.1fs"), r.exposure.min, r.exposure.max) });
+    {
+        wxString msg = wxString::Format(_("Use exposure times in the range of %.1fs to %.1fs"), r.exposure.min, r.exposure.max);
+        if (r.driftLimitingExposure <= 0.)
+            msg += _(" (not limited by drift)");
+        recs.push_back({ "Exp", msg });
+    }
     else
         recs.push_back(
             { "Exp",
@@ -684,6 +686,9 @@ static void HeadlessGARestore()
             pSecondaryMount->SetGuidingEnabled(s_ga.saveSecondaryMountEnabled);
 
         s_ga.guideOutputDisabled = false;
+        // The star's drift during the run is not guiding: it would stay in get_guide_history's rms for 100 steps (#354)
+        if (pFrame->pGuideHistory)
+            pFrame->pGuideHistory->ResetRms();
         // Guiding goes on with the same star and lock position, the secondary stars found again (#187); when the
         // run ended looping, this may force an auto-find to refresh secondary star data
         pFrame->pGuider->SetMultiStarMode(s_ga.origMultistarMode);
@@ -729,7 +734,7 @@ static void HeadlessGAComplete()
     // Same guide-log output and GA history entry as the dialog, so headless runs show up in "Review previous"
     GADetails d;
     FormatGAResults(s_ga.stats, s_ga.startStr, (wxLongLong_t) (s_ga.elapsedS * 1000.0), &d);
-    d.DriftLimitingExposure = FormatRefinedDriftLimitingExposure(s_ga.recs);
+    d.DriftLimitingExposure = FormatDriftLimitingExposure(s_ga.recs);
     d.BackLashInfo = s_ga.backlashInfo;
     LogGAResults(d);
     LogGARecommendations(s_ga.recList);

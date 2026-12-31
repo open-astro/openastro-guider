@@ -451,6 +451,32 @@ TEST(GuideHistory, StarLostIsCumulativeUntilReset)
 // ResetData
 // ---------------------------------------------------------------------------
 
+TEST(GuideHistory, ResetRmsStartsRmsAndPeakOverAndKeepsTheSteps)
+{
+    // #354: the unguided drift of a Guiding Assistant run stayed in the rms for the next 100 steps
+    GuideHistory gh(50, 400, 100, 0);
+    for (int i = 0; i < 80; i++)
+        gh.AppendData(MakeStep(0.2 * i, -0.2 * i, true, false), false);
+    ASSERT_GT(gh.Stats().rms_ra, 4.0);
+    unsigned int const steps = gh.History().size();
+
+    gh.ResetRms();
+    EXPECT_DOUBLE_EQ(gh.Stats().rms_ra, 0.0);
+    EXPECT_DOUBLE_EQ(gh.Stats().rms_dec, 0.0);
+    EXPECT_DOUBLE_EQ(gh.Stats().rms_tot, 0.0);
+    EXPECT_DOUBLE_EQ(gh.Stats().ra_peak, 0.0);
+    EXPECT_DOUBLE_EQ(gh.Stats().dec_peak, 0.0);
+    EXPECT_EQ(gh.History().size(), steps); // the points of the graph
+    EXPECT_EQ(gh.Stats().nr, steps);
+    EXPECT_EQ(gh.Stats().ra_limit_cnt, 80u);
+
+    for (int i = 0; i < 10; i++)
+        gh.AppendData(MakeStep(i % 2 ? 0.2 : -0.2, 0.0), false);
+    EXPECT_NEAR(gh.Stats().rms_ra, 0.2, 1e-12);
+    EXPECT_NEAR(gh.Stats().ra_peak, 0.2, 1e-12);
+    EXPECT_EQ(gh.History().size(), steps + 10);
+}
+
 TEST(GuideHistory, ResetDataClearsEverythingButTheSizes)
 {
     GuideHistory gh(5, 20, 10, kTimeBase);

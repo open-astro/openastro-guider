@@ -72,27 +72,9 @@ public:
     double GetMaxDelta(); // Returns max of absolute delta(new - previous) values
 };
 
-// High and Low pass filters can be used to filter a stream of data elements that can then be added to DescriptiveStats or
-// AxisStats A low-pass filter will attenuate (dampen) high-frequency elements, a high-pass filter will do the opposite
-// Examples: use a low-pass filter to emphasize low-frequency data fluctuations such as a slow linear drift
-// use a high-pass filter to ignore linear drift but emphasize more rapid fluctuations
-// Neither class retains any history of the data, the client is responsble for using the HPF/LPF values as needed
-class HighPassFilter
-{
-private:
-    double alphaCutoff = 1.0;
-    double count;
-    double prevVal;
-    double hpfResult;
-
-public:
-    HighPassFilter() {};
-    HighPassFilter(double CutoffPeriod, double SamplePeriod);
-    double AddValue(double NewVal);
-    double GetCurrentHPF();
-    void Reset();
-};
-
+// A low-pass filter for a stream of data elements that can then be added to DescriptiveStats or AxisStats. It attenuates
+// (dampens) high-frequency elements, to emphasize low-frequency data fluctuations such as a slow linear drift.
+// It retains no history of the data, the client is responsible for using the LPF values as needed
 class LowPassFilter
 {
 private:

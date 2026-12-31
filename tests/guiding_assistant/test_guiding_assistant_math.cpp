@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <vector>
 
 #include "guiding_assistant_math.h"
@@ -117,10 +118,53 @@ TEST(GuidingAssistantAccumulator, HighFrequencyRmsIgnoresSlowDriftButSeesJitter)
     }
     EXPECT_LT(drift.RaHighFreqRms(), 0.05);
     EXPECT_LT(drift.DecHighFreqRms(), 0.05);
-    // the 1 s high-pass passes most of a 2 s-cadence +/-0.5 px jitter
     EXPECT_GT(jitter.RaHighFreqRms(), 0.2);
     EXPECT_GT(jitter.DecHighFreqRms(), 0.2);
     EXPECT_NEAR(jitter.TotalHighFreqRms(), std::hypot(jitter.RaHighFreqRms(), jitter.DecHighFreqRms()), 1e-12);
+}
+
+TEST(GuidingAssistantAccumulator, SeeingReadsItsTrueSizeAtEveryExposure)
+{
+    // #354: a true 1.00 px read 0.58, 0.42, 0.34 and 0.25 at 1, 2, 3 and 5 s, on top of a drift and a periodic error
+    for (double cadence : { 0.5, 1.0, 2.0, 3.0, 5.0, 10.0 })
+    {
+        std::mt19937 rng(static_cast<unsigned int>(10 * cadence));
+        std::normal_distribution<double> seeing(0.0, 1.0);
+        double sumRa = 0.0, sumDec = 0.0;
+        const int RUNS = 40;
+        for (int run = 0; run < RUNS; run++)
+        {
+            Accumulator acc;
+            acc.Reset(cadence);
+            for (int i = 0; i * cadence <= 600.0; i++)
+            {
+                double const t = i * cadence;
+                acc.AddSample(MakeSample(i, cadence, 0.01 * t + 5.0 * sin(2.0 * M_PI * t / 480.0) + seeing(rng),
+                                         -0.05 * t + seeing(rng)));
+            }
+            sumRa += acc.RaHighFreqRms() / RUNS;
+            sumDec += acc.DecHighFreqRms() / RUNS;
+        }
+        EXPECT_NEAR(sumRa, 1.0, 0.05) << cadence << " s";
+        EXPECT_NEAR(sumDec, 1.0, 0.05) << cadence << " s";
+    }
+}
+
+TEST(GuidingAssistantAccumulator, SeeingDoesNotSpanAGapAndTakesUnevenSamples)
+{
+    Accumulator acc;
+    acc.Reset(2.0);
+    double t = 0.0;
+    for (int i = 0; i < 100; i++)
+    {
+        Sample s;
+        t += i == 50 ? 90.0 : (i % 3 ? 1.0 : 4.0); // the star lost for 90 s, and it comes back 20 px away
+        s.time = t;
+        s.ra = s.dec = 0.1 * t + (i >= 50 ? 20.0 : 0.0);
+        acc.AddSample(s);
+    }
+    EXPECT_NEAR(acc.RaHighFreqRms(), 0.0, 1e-9);
+    EXPECT_NEAR(acc.MaxRaRatePxPerSec(), 0.1, 1e-9);
 }
 
 TEST(GuidingAssistantAccumulator, PeaksAreLargestSampleToSampleDeltas)
@@ -135,17 +179,52 @@ TEST(GuidingAssistantAccumulator, PeaksAreLargestSampleToSampleDeltas)
     EXPECT_NEAR(acc.DecPeak(), 0.4, 1e-12);
 }
 
-TEST(GuidingAssistantAccumulator, MaxRaRateTracksLowPassFilteredSlope)
+TEST(GuidingAssistantAccumulator, MaxRaRateOfASteadyRamp)
 {
-    // A steady 0.05 px/s RA ramp: once the low-pass filter has caught up, the
-    // filtered rate approaches the true slope and never exceeds it.
     Accumulator acc;
     acc.Reset(1.0);
     for (int i = 0; i < 200; i++)
         acc.AddSample(MakeSample(i, 1.0, 0.05 * i, 0.0));
-    EXPECT_GT(acc.MaxRaRatePxPerSec(), 0.045);
-    EXPECT_LE(acc.MaxRaRatePxPerSec(), 0.05 + 1e-9);
+    EXPECT_NEAR(acc.MaxRaRatePxPerSec(), 0.05, 1e-9);
+    EXPECT_TRUE(acc.MaxRaRateSignificant());
     EXPECT_GE(acc.RaPeakToPeak(), 0.0);
+}
+
+TEST(GuidingAssistantAccumulator, MaxRaRateIsTheMountsNotTheSeeings)
+{
+    // #354: with 1 px of seeing a mount without drift read 0.42 px/s. A periodic error of 10 px over 480 s moves at up
+    // to 0.131 px/s.
+    std::mt19937 rng(354);
+    std::normal_distribution<double> seeing(0.0, 1.0);
+    const int RUNS = 200;
+    for (double cadence : { 1.0, 2.0, 5.0 })
+        for (double seconds : { 120.0, 600.0 })
+        {
+            int stillSignificant = 0, movingSignificant = 0;
+            double sumStill = 0.0, sumMoving = 0.0;
+            for (int run = 0; run < RUNS; run++)
+            {
+                Accumulator still, moving;
+                still.Reset(cadence);
+                moving.Reset(cadence);
+                for (int i = 0; i * cadence <= seconds; i++)
+                {
+                    double const noise = seeing(rng);
+                    still.AddSample(MakeSample(i, cadence, noise, 0.0));
+                    moving.AddSample(MakeSample(i, cadence, 10.0 * sin(2.0 * M_PI * i * cadence / 480.0) + noise, 0.0));
+                }
+                stillSignificant += still.MaxRaRateSignificant();
+                movingSignificant += moving.MaxRaRateSignificant();
+                sumStill += still.MaxRaRatePxPerSec() / RUNS;
+                sumMoving += moving.MaxRaRatePxPerSec() / RUNS;
+            }
+            EXPECT_LT(sumStill, 0.05) << cadence << " s, " << seconds << " s run";
+            EXPECT_NEAR(sumMoving, 0.131, 0.03) << cadence << " s, " << seconds << " s run";
+            EXPECT_LE(stillSignificant, RUNS / 100) << cadence << " s, " << seconds << " s run";
+            // 95 % of the 2-minute runs at 5 s, which have only 13 samples in a minute, and all of the others
+            bool const few = cadence == 5.0 && seconds == 120.0;
+            EXPECT_GE(movingSignificant, few ? RUNS * 88 / 100 : RUNS) << cadence << " s, " << seconds << " s run";
+        }
 }
 
 TEST(GuidingAssistantAccumulator, ResetClearsEverything)

@@ -99,6 +99,9 @@ public:
     void AppendData(const DitherInfo&);
     // Empty the history and zero the stats.
     void ResetData();
+    // Start the rms and peak over, at a guiding start and after a Guiding Assistant run (#354). The steps and the
+    // counts stay.
+    void ResetRms();
 
     // Index 0 is the oldest step, size() - 1 the newest.
     const circular_buffer<S_HISTORY>& History() const { return m_history; }

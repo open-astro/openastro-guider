@@ -1912,13 +1912,20 @@ MUTATION_ENDED = GUIDE_FAILURES + ("StarLost",)
 
 def scenario_ga_lost_star(lane):
     """#344: a long GA run that loses the star for over a minute ends, and the daemon answers. The min-move search ran
-    for ever in the main event loop, so no RPC was answered again until the daemon was killed."""
+    for ever in the main event loop, so no RPC was answered again until the daemon was killed. #354: what the star
+    does during the run, here a move of the field and back, is not in get_guide_history's peaks after it."""
+    def peak():
+        stats = cli.call("get_guide_history", {"max_points": 1})["stats"]
+        return max(stats["ra_peak"], stats["dec_peak"])
+
     cli = lane.cli
     guide_if_stopped(cli)
     mark = cli.mark()
     cli.call("guiding_assistant_start", {"duration_s": GA_LONG_DURATION_S, "measure_backlash": False})
     cli.wait_events(mark, "GuidingAssistantProgress", timeout=60, abort_on=("GuidingAssistantDone",))
+    lane.fake.request("PUT", "/fake/shift", {"dx": 4, "dy": 4})
     time.sleep(GA_CLOUD_AFTER_S)
+    lane.fake.request("PUT", "/fake/shift", {"dx": -4, "dy": -4})
     try:
         lane.fake.clouds(100000, e2e.CLOUD_DIM)
         time.sleep(GA_CLOUD_S)
@@ -1928,14 +1935,19 @@ def scenario_ga_lost_star(lane):
     expect(lost > 0, "no StarLost while clouded")
     st = cli.call("guiding_assistant_get_status")
     expect(st.get("state") == "measuring", f"the run did not outlast the cloud: {st}")
+    peak_in_run = peak()
+    expect(peak_in_run > 3, f"the 4 px move is not in the history's peaks during the run: {peak_in_run}")
     done = cli.wait_events(mark, "GuidingAssistantDone", timeout=GA_LONG_DURATION_S, abort_on=("GuidingStopped",))[0]
     st = cli.call("guiding_assistant_get_status", timeout=10)
     expect(done.get("state") == "done" and st.get("state") == "done", f"GuidingAssistantDone {strip(done)}, status {st}")
+    peak_after = peak()
+    expect(peak_after < 1.5, f"the history's peak is still {peak_after} px after the run")
     recs = st["recommendations"]
     expect(recs["min_move_dec_px"] > 0 and recs["min_move_ra_px"] > 0, f"recommendations {recs}")
     expect(cli.call("get_app_state") == "Guiding", "not guiding after the run")
     return (f"{lost} StarLost in {GA_CLOUD_S} s, then {st['state']} with {st['samples']} samples over "
-            f"{st['elapsed_s']:.0f} s, min-move {recs['min_move_ra_px']} / {recs['min_move_dec_px']} px")
+            f"{st['elapsed_s']:.0f} s, min-move {recs['min_move_ra_px']} / {recs['min_move_dec_px']} px, "
+            f"history peak {peak_in_run} px in the run, {peak_after} after")
 
 
 def telescope_requests(fake, clear=False):

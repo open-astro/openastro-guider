@@ -1472,7 +1472,7 @@ build that fails for any reason leaves them loaded. With `clear_existing` they u
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
 
-## 2026-12-31 — Guiding Assistant polar error and min-move (#344, #345, #352)
+## 2026-12-31 — Guiding Assistant figures (#344, #345, #352, #354)
 
 No field is added, removed or renamed in `guiding_assistant_get_status` or the `GuidingAssistant…` events.
 
@@ -1481,3 +1481,11 @@ No field is added, removed or renamed in `guiding_assistant_get_status` or the `
   the mount reported a declination.
 - `min_move_dec_px` is capped at 1.25″ instead of falling back to the default for the image scale, so
   `min_move_seeing_based` is `false` only when there was no measurement.
+- `ra_rms_px`, `dec_rms_px` and `high_freq_rms_px` read the true size of the seeing. They read 0.58 to 0.25 of it at 1 to
+  5 s exposures, so expect higher figures.
+- `ra_max_drift_px_s` is the steepest line through a minute of samples, not the fastest move from one sample to the
+  next. It is much lower.
+- `drift_limiting_exposure_s` is left out when that drift is not significant. The field was optional already. The `Exp`
+  message then ends with "(not limited by drift)".
+- `get_guide_history`: `stats.rms_*` and `stats.*_peak` start over at a guiding start and at the end of a Guiding
+  Assistant run. The points and the counts stay.

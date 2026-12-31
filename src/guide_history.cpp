@@ -80,6 +80,14 @@ void GuideHistory::ResetData()
     m_stats.ra_limit_cnt = m_stats.dec_limit_cnt = 0;
 }
 
+void GuideHistory::ResetRms()
+{
+    m_noDitherDec.ClearAll();
+    m_noDitherRA.ClearAll();
+    m_stats.rms_ra = m_stats.rms_dec = m_stats.rms_tot = 0.0;
+    m_stats.ra_peak = m_stats.dec_peak = 0.0;
+}
+
 void GuideHistory::UpdateStats(unsigned int nr, const S_HISTORY *cur)
 {
     m_stats.nr = nr;
