@@ -1993,6 +1993,7 @@ def scenario_backlash_measurement(cli, fake, args):
     bad = measure_backlash(cli, fake, stick=True)
     expect(bad.get("state") == "done" and bad.get("backlash_result") == "aborted",
            f"backlash test with a sticking Dec axis: {strip(bad)}")
+    expect("not reliable" in bad.get("backlash_status", ""), f"no reason in backlash_status: {strip(bad)}")
     left = [k for k in ("backlash_ms", "backlash_sigma_ms", "backlash_px") if k in bad]
     expect(not left, f"{left} in a result that is not reliable: {strip(bad)}")
     expect("dec_backlash_ms" not in bad["recommendations"], f"recommended: {bad['recommendations']}")

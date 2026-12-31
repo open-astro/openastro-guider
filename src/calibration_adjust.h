@@ -151,7 +151,7 @@ enum class RotatorAction
     // the angle could not be read: alert, and keep the calibration and its rotator angle for the next guide start
     ReadFailed,
     // How the camera turned since the calibration cannot be known: the calibration holds another kind of rotator angle
-    // (saved before #346, or the driver or its Reverse changed), or the rotator turned by more than
+    // (saved before #346, or the driver, its Reverse or "rotator reversed" changed), or the rotator turned by more than
     // ROTATOR_UNKNOWN_DIRECTION_TOLERANCE_DEG with the driver's Reverse on. Alert, and Mount clears the calibration,
     // so guiding calibrates first.
     TurnUnknown,

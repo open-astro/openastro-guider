@@ -440,3 +440,20 @@ TEST(RotatorTurn, ChangingReversedEndsTheOldMeaningAndTheSameValueDoesNot)
     EXPECT_TRUE(d.reversed);
     EXPECT_FALSE(d.byHand);
 }
+
+// "Rotator reversed" negates the angle: 100 reads -100 after it is switched, with the rotator where it was
+TEST(RotatorAngle, SwitchingRotatorReversedIsNoTurn)
+{
+    for (RotatorAngleKind kind : { RotatorAngleKind::Sky, RotatorAngleKind::Mechanical })
+        for (bool reversed : { false, true })
+        {
+            const double degrees = reversed ? -100. : 100.;
+            CalibrationRecord cal = CalibratedAt({ degrees, kind, reversed });
+            EXPECT_EQ(GuideWith(cal, { -degrees, kind, !reversed }).rotator, RotatorAction::TurnUnknown);
+            EXPECT_EQ(GuideWith(cal, { degrees, kind, reversed }).rotator, RotatorAction::None);
+            EXPECT_EQ(GuideWith(cal, { degrees + 20., kind, reversed }).rotator, RotatorAction::Rotate);
+        }
+    // a calibration that does not know the setting is compared by its angle, as before
+    CalibrationRecord cal = CalibratedAt({ 100., RotatorAngleKind::Sky });
+    EXPECT_EQ(GuideWith(cal, { 120., RotatorAngleKind::Sky, true }).rotator, RotatorAction::Rotate);
+}

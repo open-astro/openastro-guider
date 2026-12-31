@@ -1510,7 +1510,7 @@ and `position` only when the driver has no mechanical angle. A real turn still t
 
 - `guide` with `recalibrate: false` can now calibrate by itself, before it guides and settles, when it is not known
   how the camera turned since the calibration: once after the update, for a calibration an older version saved with a
-  rotator; when the driver was changed or its `reverse` switched; and after a turn of more than 2° with the driver's
+  rotator; when the driver was changed or its `reverse` or the guider's own "reversed" switched; and after a turn of more than 2° with the driver's
   `reverse` on, which drivers apply to `mechanicalposition` or not. The events are those of an image scale change on
   guide start (#255): the `Alert` "The rotator does not tell how the camera has turned since the last calibration. A
   new calibration is made before guiding starts.", then `StartCalibration` … `CalibrationComplete`, `StartGuiding` and
@@ -1523,7 +1523,7 @@ and `position` only when the driver has no mechanical angle. A real turn still t
   calibration tells which it is, if the mount reports its position; otherwise a mirrored view is assumed, as before.
 - `set_rotator_reversed` now says only that the rotator counts the other way, not that the view is unmirrored. A
   `true` set in an older version keeps its old meaning, and sending `true` again does not change that; `false` and
-  then `true` does. Calibrate again after changing it.
+  then `true` does. A change of it since the calibration makes the next `guide` calibrate, with the first `Alert` above.
 - "Rotator pos" in the guide log is the mechanical angle.
 
 ARA: no code change needed, but it pauses imaging on every `Alert`, so on these two as well. Allow for a calibration
@@ -1557,7 +1557,8 @@ pulse had just missed.
 - A test whose trial pulses end more than 2 arc-sec (and more than 3 sigma) from where the North moves began now ends
   with `state` `done` and `backlash_result` `aborted`, in `guiding_assistant_get_status` and `GuidingAssistantDone`.
   As for any aborted test there is then no `backlash_ms`, `backlash_sigma_ms` or `backlash_px`, and `recommendations`
-  has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1.
+  has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1. `backlash_status` says why:
+  "Test correction did not bring the star back - result not reliable".
 - A result with an uncertainty over half a pulse is `aborted` too.
 - `backlash_ms` is higher than before for the same mount (300 ms where it said 75), and `backlash_sigma_ms` larger.
 

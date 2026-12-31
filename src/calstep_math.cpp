@@ -41,7 +41,8 @@ bool CalibrationStepSize(int focalLengthMm, double pixelSizeMicrons, int binning
     double ImageScale = PixelScale(pixelSizeMicrons, focalLengthMm, binning); // arc-sec per pixel
     if (!(ImageScale > 0.0) || !std::isfinite(ImageScale) || !(guideSpeed > 0.0) || desiredSteps <= 0 || distance <= 0)
         return false;
-    double totalDuration = (double) distance * ImageScale / (15.0 * guideSpeed); // 15 arc-sec/sec is sidereal rate
+    double totalDuration =
+        (double) distance * ImageScale / (15.0 * guideSpeed); // nominal sidereal, 0.3% low: lost in the rounding below
     double Pulse = totalDuration / desiredSteps * 1000.0; // milliseconds at DEC=0
     double MaxPulse = totalDuration / MIN_STEPS * 1000.0; // max pulse size to still get MIN steps
     double decPulse = Pulse / cos(declination * PI / 180.0);

@@ -34,6 +34,8 @@
 #ifndef ROTATOR_ANGLE_H_INCLUDED
 #define ROTATOR_ANGLE_H_INCLUDED
 
+#include <optional>
+
 // The kinds of angle are saved with a calibration (calibration_codec). One saved before #346 has none, and holds a sky
 // angle.
 enum class RotatorAngleKind
@@ -52,6 +54,9 @@ struct RotatorAngle
 {
     double degrees = 0.; // meaningful only when Known()
     RotatorAngleKind kind = RotatorAngleKind::None;
+    // Whether degrees is negated for the "rotator reversed" setting. Angles read with different settings cannot be
+    // compared. Not known for a calibration saved before #346.
+    std::optional<bool> reversed = std::nullopt;
 
     bool Known() const { return kind != RotatorAngleKind::None && kind != RotatorAngleKind::ReadFailed; }
 };

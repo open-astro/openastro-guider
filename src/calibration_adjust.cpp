@@ -111,7 +111,8 @@ namespace
             return RotatorAction::ReadFailed;
         if (!atCalibration.Known())
             return RotatorAction::UnknownAtCalibration;
-        if (now.kind != atCalibration.kind)
+        const bool settingChanged = atCalibration.reversed && now.reversed != atCalibration.reversed;
+        if (now.kind != atCalibration.kind || settingChanged)
             return RotatorAction::TurnUnknown;
         double move = std::fabs(RotatorMoveDeg(atCalibration, now));
         if (now.kind == RotatorAngleKind::MechanicalReversed)

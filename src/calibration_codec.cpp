@@ -76,11 +76,19 @@ namespace
     {
         store.SetDouble("rotatorAngle", angle.Known() ? angle.degrees : STORED_ROTATOR_UNKNOWN);
         store.SetInt("rotatorAngleKind", static_cast<int>(angle.kind));
+        store.SetInt("rotatorAngleReversed", angle.reversed ? static_cast<int>(*angle.reversed) : -1);
+    }
+
+    std::optional<bool> LoadRotatorReversed(Store& store)
+    {
+        int stored = store.GetInt("rotatorAngleReversed", -1);
+        return stored < 0 ? std::nullopt : std::optional<bool>(stored != 0);
     }
 
     // A calibration saved before #346 has no kind: a sky angle, unless its number says there is none
     RotatorAngle LoadRotatorAngle(Store& store)
     {
+        const std::optional<bool> reversed = LoadRotatorReversed(store);
         double degrees = store.GetDouble("rotatorAngle", STORED_ROTATOR_UNKNOWN);
         int kind = store.GetInt("rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky));
 
@@ -89,10 +97,10 @@ namespace
         if (degrees == STORED_ROTATOR_UNKNOWN || kind == static_cast<int>(RotatorAngleKind::None))
             return RotatorAngle();
         if (kind == static_cast<int>(RotatorAngleKind::Mechanical))
-            return { degrees, RotatorAngleKind::Mechanical };
+            return { degrees, RotatorAngleKind::Mechanical, reversed };
         if (kind == static_cast<int>(RotatorAngleKind::MechanicalReversed))
-            return { degrees, RotatorAngleKind::MechanicalReversed };
-        return { degrees, RotatorAngleKind::Sky };
+            return { degrees, RotatorAngleKind::MechanicalReversed, reversed };
+        return { degrees, RotatorAngleKind::Sky, reversed };
     }
 
 } // namespace

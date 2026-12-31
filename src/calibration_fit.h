@@ -68,6 +68,10 @@ struct RaFit
 // backlash at the reversal from drift needs a third East position.
 constexpr int MIN_EAST_SAMPLES = 3;
 
+// The most the drift may move the star over a measured leg, as a part of what the pulses moved it. Above it the leg
+// says too little about the pulses.
+constexpr double MAX_DRIFT_SHARE = 0.5;
+
 // Fits position = start + pulse * P + drift * t to samples, the West leg and then the East leg in the order
 // they were measured. Neither leg can be left out: at a steady cadence P and t grow together on one leg, so it
 // cannot tell drift from pulses, and on the other leg P shrinks while t grows.

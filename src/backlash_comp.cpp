@@ -978,7 +978,9 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
             // fall through
 
         case BLT_STATE_WRAPUP:
-            m_lastStatus = _("Measurement complete");
+            m_lastStatus = m_msmt.result == backlash_measure::Result::TrialMissed
+                ? _("Test correction did not bring the star back - result not reliable")
+                : _("Measurement complete");
             CleanUp();
             m_bltState = BLT_STATE_COMPLETED;
             break; // This will cycle the guider state machine and get normal guiding going

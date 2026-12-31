@@ -138,6 +138,28 @@ TEST(CalibrationDrift, DriftIsNotCountedAsPulses)
                 }
 }
 
+TEST(CalibrationDrift, DriftDoesNotPassForADeadDecAxis)
+{
+    // The drift alone carries the star over the North leg. Taken out, what is left is noise, not a Dec rate.
+    // At 15 px/min and 5 s the drift is over half of the RA pulses too: the RA fit gives none, and nothing is taken out.
+    for (double driftPxPerMin : { 6., 10., 15. })
+        for (double exposureMs : { 2000., 5000. })
+        {
+            if (driftPxPerMin * exposureMs > 60000.)
+                continue;
+            SimMountConfig c;
+            c.decBacklashMs = 1e9;
+            c.noiseSigmaPx = 0.1;
+            c.exposureMs = exposureMs;
+            c.driftXPxPerS = driftPxPerMin / 60. * std::cos(2.);
+            c.driftYPxPerS = driftPxPerMin / 60. * std::sin(2.);
+            SCOPED_TRACE(std::to_string(driftPxPerMin) + " px/min, " + std::to_string(exposureMs) + " ms");
+            CalOutcome o = Calibrate<ExtractedRun>(c);
+            EXPECT_EQ(o.outcome, Outcome::Failed);
+            EXPECT_TRUE(o.fail == Fail::DecDidNotMove || o.fail == Fail::BacklashClearingFailed);
+        }
+}
+
 TEST(CalibrationDrift, LostFramesAreOnlyTime)
 {
     // 1 frame in 4 good for the whole calibration: each measured leg is repeated once, and then goes on

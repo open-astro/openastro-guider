@@ -156,7 +156,7 @@ TEST(CalibrationCodec, KeysReadAreTheKeysWritten)
     CalibrationRecord got;
     ASSERT_TRUE(LoadCalibration(store, &got));
     EXPECT_EQ(store.read, store.written);
-    EXPECT_EQ(store.written.size(), 12u);
+    EXPECT_EQ(store.written.size(), 13u);
 }
 
 TEST(CalibrationCodec, NoTimestampIsNoSavedCalibrationAndLeavesTheRecordAlone)
@@ -234,6 +234,26 @@ TEST(CalibrationCodec, OldValuesForNoRotatorAngleAreNotAngles)
         ASSERT_TRUE(LoadCalibration(store, &got));
         EXPECT_EQ(got.rotatorAngle.kind, c.kind) << c.saved;
     }
+}
+
+TEST(CalibrationCodec, TheRotatorReversedSettingRoundTrips)
+{
+    for (std::optional<bool> reversed : { std::optional<bool>(), std::optional<bool>(false), std::optional<bool>(true) })
+    {
+        MapStore store;
+        CalibrationRecord c = Sample();
+        c.rotatorAngle = { 12.5, RotatorAngleKind::Mechanical, reversed };
+        SaveCalibration(store, c, "t");
+        CalibrationRecord got;
+        ASSERT_TRUE(LoadCalibration(store, &got));
+        EXPECT_EQ(got.rotatorAngle.reversed, reversed);
+    }
+    MapStore store; // saved by an older version
+    SaveCalibration(store, Sample(), "t");
+    store.ints.erase("rotatorAngleReversed");
+    CalibrationRecord got;
+    ASSERT_TRUE(LoadCalibration(store, &got));
+    EXPECT_FALSE(got.rotatorAngle.reversed.has_value());
 }
 
 TEST(CalibrationCodec, EveryKindOfRotatorAngleRoundTrips)

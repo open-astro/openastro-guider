@@ -75,6 +75,7 @@ inline RotatorAngle Rotator::RotatorPosition()
     if (!pRotator || !pRotator->IsConnected())
         return RotatorAngle();
     RotatorAngle angle = pRotator->Position();
+    angle.reversed = pRotator->IsReversed();
     if (pRotator->IsReversed() && angle.Known())
         angle.degrees = -angle.degrees;
     return angle;

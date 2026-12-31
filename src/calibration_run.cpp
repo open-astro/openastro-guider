@@ -417,12 +417,19 @@ void CalibrationRun::FinishRaLegs(Sink& sink)
     m_legRepeated = false; // the North leg may be repeated too
 }
 
-// The Dec angle and rate from the North leg's first and last position, less what the star drifted between them (#349)
-void CalibrationRun::MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink)
+// The Dec angle and rate from the North leg's first and last position, less what the star drifted between them (#349).
+// False when it was mostly the drift that moved the star: the Dec axis moved little or not at all.
+bool CalibrationRun::MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink)
 {
     const double elapsedMs = (double) (frame.timeMs - m_calibrationStartingTimeMs);
     const Pt northEnd = Pt::At(frame.star.x - m_driftX * elapsedMs, frame.star.y - m_driftY * elapsedMs);
     const double dist = Distance(m_calibrationStartingLocation, northEnd);
+    const double drifted = std::hypot(m_driftX, m_driftY) * elapsedMs;
+    if (drifted > calibration_fit::MAX_DRIFT_SHARE * dist)
+    {
+        Debug(sink, "North pulses moved the star %.1f px, drift %.1f px: not usable\n", dist, drifted);
+        return false;
+    }
 
     // note: this calculation is reversed from the ra calculation, because
     // that one was calibrating WEST, but the angle is really relative
@@ -447,6 +454,7 @@ void CalibrationRun::MeasureNorthLeg(const Frame& frame, const Settings& s, Sink
         m_measured.yAngle = yAngle;
         m_measured.yRate = dist / (m_calibrationSteps * s.stepMs);
     }
+    return true;
 }
 
 FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe& probe, Sink& sink)
@@ -760,7 +768,8 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
             return result;
         }
 
-        MeasureNorthLeg(frame, s, sink);
+        if (!MeasureNorthLeg(frame, s, sink))
+            return Failed(Fail::DecDidNotMove);
         m_measured.decStepCount = m_calibrationSteps;
 
         m_measured.decParity = Parity::Unknown;

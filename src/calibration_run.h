@@ -380,7 +380,7 @@ private:
     void StartNorthAgain(const Frame& frame, const Settings& s, Probe& probe, Sink& sink);
     void StartBacklashClearing(const Frame& frame, const Settings& s, Probe& probe, Sink& sink);
     void FinishRaLegs(Sink& sink);
-    void MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink);
+    bool MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink);
 
     State m_state = State::Cleared;
     std::optional<double> m_declinationRad; // the mount's Dec at Begin, radians (#141)
