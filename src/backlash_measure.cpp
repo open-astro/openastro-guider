@@ -24,9 +24,10 @@ static const double MIN_MOTION_SCATTER = 0.03;
 // How much faster or slower South may be than North, as a fraction, before the trial counts as missed. It adds up over
 // every South pulse, so with the steps of a leg it is far more than the backlash's own uncertainty.
 static const double MAX_SOUTH_RATE_DIFFERENCE = 0.05;
-// How much shorter than the others a South step is at least, as a fraction, before the mount counts as stuck in it. The
-// scatter alone is not enough: from the few North steps of a short leg it can come out far too small.
-static const double MIN_STALL_FRACTION = 0.25;
+// How much shorter than the usual South step one is at least, as a fraction of a North step, before the mount counts as
+// stuck in it. The scatter alone is not enough: from the few North steps of a short leg it can come out far too small.
+// A shorter stall is not told from an uneven step, and still lowers the result.
+static const double MIN_STALL_FRACTION = 0.15;
 static const double MAX_NEGATIVE_MS = 200.;
 static const double MAX_SIGMAS = 3.;
 
@@ -90,16 +91,15 @@ static size_t SteadyAt(const std::vector<double>& south, double northStep, doubl
 static size_t RateEnd(const std::vector<double>& south, size_t from, size_t steadyAt, double northStep,
                       const StepScatter& scatter)
 {
-    std::vector<double> travels;
+    std::vector<double> sorted;
     for (size_t i = from + 1; i < south.size(); i++)
-        travels.push_back(south[i - 1] - south[i]);
-    std::vector<double> sorted = travels;
+        sorted.push_back(south[i - 1] - south[i]);
     std::sort(sorted.begin(), sorted.end());
-    double usual = sorted[sorted.size() / 2];
+    double usual = sorted[(sorted.size() - 1) / 2]; // the lower one of two, for mounts that move short-long-short-long
     double sigma = std::sqrt(scatter.motion + 2. * scatter.position);
     double shortest = usual - std::max(MAX_SIGMAS * sigma, MIN_STALL_FRACTION * northStep);
     for (size_t i = steadyAt + 1; i < south.size(); i++)
-        if (travels[i - from - 1] < shortest)
+        if (south[i - 1] - south[i] < shortest)
             return i - 1;
     return south.size() - 1;
 }
@@ -133,8 +133,8 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
     m.steadyAt = steps;
 
     // The backlash is the pulse time that moved nothing. The travel is turned into pulses with South's own step, from
-    // the steady steps to the end of the leg, or to where it sticks again: a mount that moves less per pulse South than North
-    // has no backlash for it. The first steady step is left out, as the backlash may have taken the start of it.
+    // the steady steps to the end of the leg, or to where it sticks again: a mount that moves less per pulse South than
+    // North has no backlash for it. The first steady step is left out, as the backlash may have taken the start of it.
     double travel = south.front() - south[steps] + steps * driftPerStep;
     constexpr int WHOLE_STEPS = STEADY_SOUTH_STEPS - 1; // up to the position the backlash is read at
     const size_t rateFrom = steps - WHOLE_STEPS;
