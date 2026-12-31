@@ -1090,7 +1090,8 @@ void GuidingAssistant::ApiGetStatus(ApiStatus *st)
         st->polarAlignErrorArcmin = FiniteOrZero(ended ? s_ga.finalPaErrorArcmin : GAPolarAlignError(stats));
     }
 
-    if (s_ga.state == API_MEASURING_BACKLASH)
+    // after a test with no usable result it is still the last step, which says why
+    if (s_ga.state == API_MEASURING_BACKLASH || s_ga.backlashOutcome == ga_math::BacklashOutcome::Aborted)
         st->backlashStatus = s_ga.backlashStatus;
     st->backlashResult = ga_math::BacklashOutcomeName(s_ga.backlashOutcome);
 

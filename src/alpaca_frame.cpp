@@ -20,7 +20,10 @@ bool IsWholeFrame(int width, int height, int fullWidth, int fullHeight, bool ful
 static int CountElements(const json_value *array)
 {
     int count = 0;
-    json_for_each(elem, array)++ count;
+    json_for_each(elem, array)
+    {
+        count++;
+    }
     return count;
 }
 

@@ -19,17 +19,8 @@
 
 namespace GuideRateProbe
 {
-// ASCOM NotImplementedException (0x400)
-const long kNotImplemented = 0x400;
-
-// Whether a failed read means the mount never reports the value (a guide rate or a coordinate).
-// errorCode is AlpacaClient::GetDouble's: the Alpaca ErrorNumber, the HTTP status,
-// or 0 when no response came. NotImplemented (0x400) and HTTP 400 / 404 (the server
-// does not know the member) do; every other failure may clear and does not.
-bool MeansUnsupported(long errorCode);
-
 // Whether to read the value on later calls after a read that succeeded
-// (readOk) or failed with errorCode.
+// (readOk) or failed with errorCode (AlpacaErrors::MeansUnsupported).
 bool KeepReading(bool readOk, long errorCode);
 } // namespace GuideRateProbe
 

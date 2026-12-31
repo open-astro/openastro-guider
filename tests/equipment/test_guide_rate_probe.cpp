@@ -8,10 +8,11 @@
 
 #include <gtest/gtest.h>
 
+#include "alpaca_errors.h"
 #include "guide_rate_probe.h"
 
+using AlpacaErrors::MeansUnsupported;
 using GuideRateProbe::KeepReading;
-using GuideRateProbe::MeansUnsupported;
 
 TEST(GuideRateProbe, NotImplementedMeansUnsupported)
 {

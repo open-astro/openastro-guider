@@ -32,7 +32,7 @@
 
 #include "rotator_angle.h"
 
-#include "guide_rate_probe.h"
+#include "alpaca_errors.h"
 
 RotatorDirection RotatorDirection::FromProfile(bool reversed, bool setWithView)
 {
@@ -55,13 +55,13 @@ RotatorAngle ReadRotatorAngle(RotatorProperties& rotator)
 
     if (!rotator.GetDouble("mechanicalposition", &degrees, &errorCode))
     {
-        if (GuideRateProbe::MeansUnsupported(errorCode) && rotator.GetDouble("position", &degrees, &errorCode))
+        if (AlpacaErrors::MeansUnsupported(errorCode) && rotator.GetDouble("position", &degrees, &errorCode))
             return { degrees, RotatorAngleKind::Sky };
         return failed;
     }
 
     bool reversed = false; // and stays so on a driver that has no Reverse
-    if (!rotator.GetBool("reverse", &reversed, &errorCode) && !GuideRateProbe::MeansUnsupported(errorCode))
+    if (!rotator.GetBool("reverse", &reversed, &errorCode) && !AlpacaErrors::MeansUnsupported(errorCode))
         return failed;
     return { degrees, reversed ? RotatorAngleKind::MechanicalReversed : RotatorAngleKind::Mechanical };
 }

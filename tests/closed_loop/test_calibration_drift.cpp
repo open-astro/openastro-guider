@@ -160,6 +160,26 @@ TEST(CalibrationDrift, DriftDoesNotPassForADeadDecAxis)
         }
 }
 
+TEST(CalibrationDrift, RaPeriodicErrorIsNotDecMovement)
+{
+    // The RA error changes speed and direction between the legs, so what the RA legs saw of it is wrong for the North
+    // leg. It is all along RA: the Dec rate, taken square to RA, only sees the RA angle it left.
+    double worst = 0.;
+    for (double arcsec : { 10., 20. })
+        for (double exposureMs : { 2000., 4000. })
+            for (int phase = 0; phase < 360; phase += 15)
+            {
+                SimMountConfig c = DriftingMount(2., 120.);
+                c.raPeriodicErrorPx = arcsec / kPxScale;
+                c.raPhaseDeg = phase;
+                c.exposureMs = exposureMs;
+                CalOutcome o = Calibrate<ExtractedRun>(c);
+                ASSERT_EQ(o.outcome, Outcome::Complete) << arcsec << " " << exposureMs << " " << phase;
+                worst = std::max(worst, std::fabs(ErrorsOf(o, c).yRate));
+            }
+    EXPECT_LT(worst, 2.);
+}
+
 TEST(CalibrationDrift, LostFramesAreOnlyTime)
 {
     // 1 frame in 4 good for the whole calibration: each measured leg is repeated once, and then goes on

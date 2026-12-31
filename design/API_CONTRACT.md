@@ -1532,14 +1532,15 @@ in the time a `guide` with `recalibrate: false` may take. Do not send `set_rotat
 ## 2026-12-31 — star drift, lost frames and failed pulses in a calibration (#349)
 
 No new method, event or field. The RA angle and rate now come from a fit over the West and East legs that takes the
-star's drift out, and the Dec ones from the North leg less that drift.
+star's drift out, and the Dec ones from the North leg less that drift; the Dec rate is that of the move square to RA.
+A Dec axis that does not move fails the calibration (`CalibrationFailed`) even when the star drifts.
 
 - A pulse the mount refuses (it answers with an error, or the request cannot reach it) is sent again, with no
   `Calibrating` event for it. The 10th refusal in a row ends the calibration: `CalibrationFailed` with `Reason`
   "Calibration failed: the mount's guide pulses keep failing" and an `Alert` with the same text. The PulseGuide `Alert`
   at the first failure comes as before.
 - A pulse that may have run is counted as sent, as before, and not sent again: `IsPulseGuiding` still true over 2 s past
-  its end, or its reply timed out or was lost. It raises the PulseGuide `Alert` too, and the calibration goes on.
+  its end, or its reply timed out, was lost or was a proxy's 502 or 504. It raises the PulseGuide `Alert` too, and the calibration goes on.
 - When more than 10 frames are lost over the West and East legs, or over the North leg, the star goes back and that leg
   is measured again, once at most. `Calibrating` then has `East` (or `South`) steps back and `West` (or `Backlash` and
   `North`) steps from 0 again, and the calibration takes up to that much longer.
@@ -1557,8 +1558,9 @@ pulse had just missed.
 - A test whose trial pulses end more than 2 arc-sec (and more than 3 sigma) from where the North moves began now ends
   with `state` `done` and `backlash_result` `aborted`, in `guiding_assistant_get_status` and `GuidingAssistantDone`.
   As for any aborted test there is then no `backlash_ms`, `backlash_sigma_ms` or `backlash_px`, and `recommendations`
-  has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1. `backlash_status` says why:
-  "Test correction did not bring the star back - result not reliable".
+  has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1.
+- After any `aborted` test `backlash_status` stays in the result and says why: here "Test correction did not bring the
+  star back - result not reliable". It was only there while the test ran.
 - A result with an uncertainty over half a pulse is `aborted` too.
 - `backlash_ms` is higher than before for the same mount (300 ms where it said 75), and `backlash_sigma_ms` larger.
 

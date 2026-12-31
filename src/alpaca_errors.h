@@ -112,10 +112,24 @@ struct CallError
     long curlCode = 0; // the curl error (CURLcode) of a Transport failure; 0 otherwise
 };
 
+// ASCOM NotImplementedException
+const long kNotImplemented = 0x400;
+
+// Whether a failed read means the device never reports the value (a guide rate, a coordinate, a rotator angle).
+// errorCode is AlpacaClient::GetDouble's: the Alpaca ErrorNumber, the HTTP status, or 0 when no response came.
+// NotImplemented (0x400) and HTTP 400 / 404 (the server does not know the member) do; every other failure may
+// clear and does not.
+bool MeansUnsupported(long errorCode);
+
+// What a proxy answers when the server behind it gave no good reply, or none in time: the server may have acted
+const long kHttpBadGateway = 502;
+const long kHttpGatewayTimeout = 504;
+
 // Whether the server certainly did not act on a failed PUT, so that sending it again cannot do it twice (a
-// calibration pulse, #349): it answered with an error, or the request never reached it (no address, connection
-// refused, no curl handle). False when the outcome is unknown: a timeout, a lost, cut or unreadable reply, or a
-// request given up on, any of which can follow a request the server carried out. False for Kind::None too.
+// calibration pulse, #349): it answered with an error of its own, or the request never reached it (no address, connection
+// refused, no curl handle). False when the outcome is unknown: a timeout, a lost, cut or unreadable reply, a
+// proxy's 502 or 504, or a request given up on, any of which can follow a request the server carried out. False for Kind::None
+// too.
 bool RequestRefused(const CallError& error);
 
 // The cap, in bytes, on a reason built by CallErrorReason or OneLine.

@@ -53,6 +53,15 @@
 // after it only the nudge's South pulses may differ, not the calibration
 // measured nor the outcome.
 //
+// The fourth is the Dec rate (#349). The twin took it from the whole length of
+// the North leg; the run takes the part of it square to RA, as the twin did
+// only with assumeOrthogonal. In the other scenarios the run's rate must be the
+// twin's times the cosine of how far off square the leg was, and the comparison
+// then goes on with the twin's rate in its place. The rate also sizes the fast
+// recenter's South pulses: the twin is given the run's as its max Dec duration,
+// as it is for East below. A leg less than half of which is Dec fails the run
+// with DecDidNotMove; everything before that frame must match the twin exactly.
+//
 // Since #141 the extracted run sizes the RA step for the Dec it reads at Begin,
 // which the twin never did. The differential therefore runs it with that read
 // failing (UNKNOWN_DECLINATION), where it must still be the twin exactly, and
@@ -238,6 +247,14 @@ Settings TwinSettings(const Scenario& sc, const CalOutcome& extracted)
     const std::vector<int> east = extracted.Moves(Dir::East);
     if (s.fastRecenter && !east.empty())
         s.maxRaMs = std::min(s.maxRaMs, east.front());
+    const std::vector<int> south = extracted.Moves(Dir::South);
+    if (s.fastRecenter && !s.assumeOrthogonal && !south.empty())
+    {
+        s.maxDecMs = std::min(s.maxDecMs, south.front());
+        // the twin's rate is higher by this much, which alone would make its pulses shorter
+        const double square = std::fabs(std::sin(extracted.measured.yAngle - extracted.measured.xAngle));
+        s.maxMovePx = (int) std::ceil(s.maxMovePx / square - 1e-9);
+    }
     return s;
 }
 
@@ -262,6 +279,37 @@ void SetRaFitRecordsAside(const std::string& name, Pair& p)
         << name << "\n  legacy:    " << Describe(twinRa.front()) << "\n  extracted: " << Describe(moved);
 }
 
+// #349: checks the run's Dec rate against the twin's and puts the twin's in its place
+void SetDecRateAside(const Scenario& sc, Pair& p)
+{
+    Measured& run = p.extracted.measured;
+    const Measured& twin = p.legacy.measured;
+    if (sc.settings.assumeOrthogonal || Same(run.yRate, twin.yRate) || p.extracted.fail == Fail::DecDidNotMove)
+        return;
+    const double runRate = run.yRate;
+    const double square = std::fabs(std::sin(twin.yAngle - twin.xAngle));
+    ASSERT_NEAR(runRate, twin.yRate * square, 1e-12 * twin.yRate) << sc.name;
+    run.yRate = twin.yRate;
+    const std::string line = "NORTH calibration completes with angle=";
+    auto isLine = [&line](const Event& e) { return e.kind == Event::Debug && e.text.rfind(line, 0) == 0; };
+    std::vector<Event>& events = p.extracted.events;
+    auto runLine = std::find_if(events.begin(), events.end(), isLine);
+    auto twinLine = std::find_if(p.legacy.events.begin(), p.legacy.events.end(), isLine);
+    ASSERT_TRUE(runLine != events.end() && twinLine != p.legacy.events.end()) << sc.name;
+    const size_t upToRate = twinLine->text.find("rate=");
+    ASSERT_EQ(runLine->text.substr(0, upToRate), twinLine->text.substr(0, upToRate)) << sc.name;
+    ASSERT_EQ(runLine->text.substr(runLine->text.find(" parity=")), twinLine->text.substr(twinLine->text.find(" parity=")))
+        << sc.name;
+    runLine->text = twinLine->text;
+    for (Event& e : events)
+    {
+        if (e.kind == Event::DirectComplete && e.text == "North" && Same(e.rate, runRate))
+            e.rate = twin.yRate;
+        if (e.kind == Event::SetCalibration && Same(e.yRate, runRate))
+            e.yRate = twin.yRate;
+    }
+}
+
 Pair RunBoth(const Scenario& sc)
 {
     Pair p;
@@ -275,6 +323,7 @@ Pair RunBoth(const Scenario& sc)
     p.legacyProbes = a.ProbeLog();
     p.legacyPulses = a.Pulses();
     SetRaFitRecordsAside(sc.name, p);
+    SetDecRateAside(sc, p);
     return p;
 }
 
@@ -518,9 +567,29 @@ int NudgeSquareDecEvent(const Pair& p)
     return SameButForTheNudge(sc, p, i);
 }
 
-// The comparison a scenario gets: the twin exactly, except on the #148, #154 and #348 paths
+// #349: the run failed at the end of a North leg the twin accepted, as less than half of it was Dec
+::testing::AssertionResult IdenticalUntilTooLittleDec(const Pair& p)
+{
+    const std::vector<Event>& a = p.legacy.events;
+    const std::vector<Event>& b = p.extracted.events;
+    const Measured& twin = p.legacy.measured;
+    if (std::fabs(std::sin(twin.yAngle - twin.xAngle)) >= 0.5)
+        return ::testing::AssertionFailure() << "#349: failed a North leg that is mostly Dec";
+    auto differ = std::mismatch(a.begin(), a.end(), b.begin(), b.end(), SameEvent);
+    if (differ.second == b.end() || differ.second->text.rfind("North leg: the star moved", 0) != 0)
+        return ::testing::AssertionFailure() << "#349: differs from the twin before the North leg's end";
+    const std::vector<std::pair<Dir, int>>& pa = p.legacyPulses;
+    const std::vector<std::pair<Dir, int>>& pb = p.extractedPulses;
+    if (pb.size() > pa.size() || !std::equal(pb.begin(), pb.end(), pa.begin()))
+        return ::testing::AssertionFailure() << "#349: the run's pulses are not the twin's first ones";
+    return ::testing::AssertionSuccess();
+}
+
+// The comparison a scenario gets: the twin exactly, except on the #148, #154, #348 and #349 paths
 ::testing::AssertionResult Matches(const Scenario& sc, const Pair& p)
 {
+    if (p.extracted.fail == Fail::DecDidNotMove && p.legacy.fail != Fail::DecDidNotMove)
+        return IdenticalUntilTooLittleDec(p);
     int f = DecModeChangedFrame(sc, p.legacy);
     if (f >= 0)
         return IdenticalUntilDecModeChanged(sc, p, f);

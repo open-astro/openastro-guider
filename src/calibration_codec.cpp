@@ -75,6 +75,8 @@ namespace
     void SaveRotatorAngle(Store& store, const RotatorAngle& angle)
     {
         store.SetDouble("rotatorAngle", angle.Known() ? angle.degrees : STORED_ROTATOR_UNKNOWN);
+        // the angle again: a version before #346 that saves a calibration over this one changes only rotatorAngle
+        store.SetDouble("rotatorAngleOfKind", angle.Known() ? angle.degrees : STORED_ROTATOR_UNKNOWN);
         store.SetInt("rotatorAngleKind", static_cast<int>(angle.kind));
         store.SetInt("rotatorAngleReversed", angle.reversed ? static_cast<int>(*angle.reversed) : -1);
     }
@@ -85,12 +87,18 @@ namespace
         return stored < 0 ? std::nullopt : std::optional<bool>(stored != 0);
     }
 
-    // A calibration saved before #346 has no kind: a sky angle, unless its number says there is none
+    // A calibration saved by a version before #346 has no kind, or that of another angle: a sky angle, unless its number says
+    // there is none
     RotatorAngle LoadRotatorAngle(Store& store)
     {
-        const std::optional<bool> reversed = LoadRotatorReversed(store);
         double degrees = store.GetDouble("rotatorAngle", STORED_ROTATOR_UNKNOWN);
         int kind = store.GetInt("rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky));
+        std::optional<bool> reversed = LoadRotatorReversed(store);
+        if (store.GetDouble("rotatorAngleOfKind", degrees) != degrees)
+        {
+            kind = static_cast<int>(RotatorAngleKind::Sky);
+            reversed.reset();
+        }
 
         if (std::fabs(degrees) == STORED_ROTATOR_ERROR || kind == static_cast<int>(RotatorAngleKind::ReadFailed))
             return { 0., RotatorAngleKind::ReadFailed };

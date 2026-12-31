@@ -8,7 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "calibration_adjust.h"
-#include "guide_rate_probe.h"
+#include "alpaca_errors.h"
 #include "rotator_angle.h"
 
 #include <cmath>
@@ -141,7 +141,7 @@ TEST(RotatorAngle, TheMechanicalAngleIsReadAndPositionIsNot)
 
 TEST(RotatorAngle, PositionIsReadOnlyFromADriverWithoutAMechanicalAngle)
 {
-    for (long error : { GuideRateProbe::kNotImplemented, 400L, 404L })
+    for (long error : { AlpacaErrors::kNotImplemented, 400L, 404L })
     {
         FakeRotator rot;
         rot.mechanicalError = error;
@@ -174,7 +174,7 @@ TEST(RotatorAngle, TheDriversReverseIsPartOfTheKind)
     FakeRotator rot;
     rot.reverse = true;
     EXPECT_EQ(rot.Read().kind, RotatorAngleKind::MechanicalReversed);
-    rot.reverseError = GuideRateProbe::kNotImplemented;
+    rot.reverseError = AlpacaErrors::kNotImplemented;
     EXPECT_EQ(rot.Read().kind, RotatorAngleKind::Mechanical);
     rot.reverseError = 500;
     EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed);
@@ -323,7 +323,7 @@ TEST(RotatorCalibration, AClearedCalibrationIsNotDecCompensated)
 TEST(RotatorCalibration, AnOldCalibrationStillWorksOnADriverWithOnlyASkyAngle)
 {
     FakeRotator rot;
-    rot.mechanicalError = GuideRateProbe::kNotImplemented;
+    rot.mechanicalError = AlpacaErrors::kNotImplemented;
     CalibrationRecord cal = CalibratedAt({ 100., RotatorAngleKind::Sky });
     EXPECT_EQ(GuideWith(cal, rot.Read()).rotator, RotatorAction::None);
     rot.Turn(20.);

@@ -237,11 +237,17 @@ std::string CallErrorReason(const CallError& error)
     return std::string();
 }
 
+bool MeansUnsupported(long errorCode)
+{
+    return errorCode == kNotImplemented || errorCode == 400 || errorCode == 404;
+}
+
 bool RequestRefused(const CallError& error)
 {
     switch (error.kind)
     {
     case CallError::Kind::Http:
+        return error.httpStatus != kHttpBadGateway && error.httpStatus != kHttpGatewayTimeout;
     case CallError::Kind::Alpaca:
         return true;
     case CallError::Kind::Transport:

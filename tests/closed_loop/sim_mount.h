@@ -89,6 +89,9 @@ struct SimMountConfig
     double raBacklashMs = 0.; // dead time after each RA reversal; the RA gear starts engaged for West (tracking)
     double driftXPxPerS = 0.; // steady star drift in the image, on the sim's clock (#349)
     double driftYPxPerS = 0.;
+    double raPeriodicErrorPx = 0.; // amplitude of a sinusoidal RA error along the West direction, on the sim's clock
+    double raPeriodS = 288.;
+    double raPhaseDeg = 0.;
     double exposureMs = 2000.; // the clock's advance per frame, the star lost or not
     int lostPerFrame = 0; // frames the star is lost on before each one it is found on
     bool flipMirrorsDec = true; // a pier flip also mirrors Dec and reverses its parity (GEM)

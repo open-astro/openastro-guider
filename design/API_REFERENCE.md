@@ -107,7 +107,8 @@ running").
   `dec_peak_px` (largest sample-to-sample moves), `ra_peak_peak_px`, `ra_max_drift_px_s` (the steepest
   line through a minute of samples), `snr`, `star_mass`, `polar_align_error_arcmin` and `polar_align_error_is_lower_bound` (always true: one drift run sees the part of the
   error that shows at its hour angle; it does not depend on the declination).
-- `backlash_status` (text, while `measuring_backlash`); `backlash_result` once the backlash test has ended: `valid`,
+- `backlash_status` (text, while `measuring_backlash`, and after an `aborted` test the last one: why it failed, or the step it
+  was stopped at); `backlash_result` once the backlash test has ended: `valid`,
   `impaired` (the star ran out of room moving north, so `backlash_ms` is a lower bound — the dialog's
   `>= … ms (test impaired)`), or `aborted` (no usable result: the test failed, or was stopped by
   `guiding_assistant_stop` or by guiding stopping — the GA history then says "Backlash test aborted", as the

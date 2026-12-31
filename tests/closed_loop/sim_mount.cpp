@@ -79,7 +79,13 @@ double SimMount::DecPxPerMs() const
 
 void SimMount::PassTime(double ms)
 {
+    auto periodicError = [this]
+    { return m_cfg.raPeriodicErrorPx * std::sin(Radians(m_cfg.raPhaseDeg + 360. * m_timeMs / 1000. / m_cfg.raPeriodS)); };
+    const double before = periodicError();
     m_timeMs += ms;
+    const double moved = periodicError() - before;
+    m_x += moved * std::cos(Radians(m_cfg.westAngleDeg));
+    m_y += moved * std::sin(Radians(m_cfg.westAngleDeg));
     m_x += m_cfg.driftXPxPerS * ms / 1000.;
     m_y += m_cfg.driftYPxPerS * ms / 1000.;
 }

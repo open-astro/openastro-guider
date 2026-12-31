@@ -418,42 +418,40 @@ void CalibrationRun::FinishRaLegs(Sink& sink)
 }
 
 // The Dec angle and rate from the North leg's first and last position, less what the star drifted between them (#349).
-// False when it was mostly the drift that moved the star: the Dec axis moved little or not at all.
+// The rate is that of the move square to RA, the direction guiding takes Dec in (#348): RA's periodic error during the
+// leg is not Dec movement. False when little of the star's move is left: the Dec axis moved little or not at all.
 bool CalibrationRun::MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink)
 {
+    // How much of the star's move over the leg must be the Dec axis's
+    constexpr double MIN_DEC_SHARE = 0.5;
+
     const double elapsedMs = (double) (frame.timeMs - m_calibrationStartingTimeMs);
     const Pt northEnd = Pt::At(frame.star.x - m_driftX * elapsedMs, frame.star.y - m_driftY * elapsedMs);
     const double dist = Distance(m_calibrationStartingLocation, northEnd);
-    const double drifted = std::hypot(m_driftX, m_driftY) * elapsedMs;
-    if (drifted > calibration_fit::MAX_DRIFT_SHARE * dist)
-    {
-        Debug(sink, "North pulses moved the star %.1f px, drift %.1f px: not usable\n", dist, drifted);
-        return false;
-    }
 
     // note: this calculation is reversed from the ra calculation, because
     // that one was calibrating WEST, but the angle is really relative
     // to EAST
     const double yAngle = Angle(northEnd, m_calibrationStartingLocation);
+    const double a1 = NormAngle(m_measured.xAngle + M_PI / 2.);
+    const double a2 = NormAngle(m_measured.xAngle - M_PI / 2.);
+    const double squareAngle = std::fabs(NormAngle(a1 - yAngle)) < std::fabs(NormAngle(a2 - yAngle)) ? a1 : a2;
+    const double decDist = dist * std::cos(yAngle - squareAngle);
     if (s.assumeOrthogonal)
-    {
-        double a1 = NormAngle(m_measured.xAngle + M_PI / 2.);
-        double a2 = NormAngle(m_measured.xAngle - M_PI / 2.);
-        m_measured.yAngle = std::fabs(NormAngle(a1 - yAngle)) < std::fabs(NormAngle(a2 - yAngle)) ? a1 : a2;
-        double dec_dist = dist * std::cos(yAngle - m_measured.yAngle);
-        m_measured.yRate = dec_dist / (m_calibrationSteps * s.stepMs);
-
         Debug(sink,
               "Assuming orthogonal axes: measured Y angle = %.1f, X angle = %.1f, orthogonal = "
               "%.1f, %.1f, best = %.1f, dist = %.2f, dec_dist = %.2f\n",
-              Degrees(yAngle), Degrees(m_measured.xAngle), Degrees(a1), Degrees(a2), Degrees(m_measured.yAngle), dist,
-              dec_dist);
-    }
-    else
+              Degrees(yAngle), Degrees(m_measured.xAngle), Degrees(a1), Degrees(a2), Degrees(squareAngle), dist, decDist);
+
+    const double starDist = Distance(m_calibrationStartingLocation, frame.star);
+    if (decDist < MIN_DEC_SHARE * starDist)
     {
-        m_measured.yAngle = yAngle;
-        m_measured.yRate = dist / (m_calibrationSteps * s.stepMs);
+        Debug(sink, "North leg: the star moved %.1f px, only %.1f px of it in Dec\n", starDist, decDist);
+        return false;
     }
+
+    m_measured.yAngle = s.assumeOrthogonal ? squareAngle : yAngle;
+    m_measured.yRate = decDist / (m_calibrationSteps * s.stepMs);
     return true;
 }
 

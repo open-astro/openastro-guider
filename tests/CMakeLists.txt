@@ -237,7 +237,7 @@ add_test(NAME test_calibration_transform COMMAND test_calibration_transform)
 # to the calibration: Dec compensation, the meridian flip, the rotator and
 # the binning rescale, from Mount::AdjustCalibrationForScopePointing and
 # FlipCalibration), rotator_angle.cpp (which rotator angle is read, #346, over
-# guide_rate_probe.cpp) and calibration_sanity.cpp (Scope::SanityCheckCalibration's
+# alpaca_errors.cpp) and calibration_sanity.cpp (Scope::SanityCheckCalibration's
 # advisory checks) (#142). std-only.
 ############################################################################
 add_executable(test_calibration_adapt
@@ -249,7 +249,7 @@ add_executable(test_calibration_adapt
   ${phd_src_dir}/calibration_adjust.cpp
   ${phd_src_dir}/calibration_sanity.cpp
   ${phd_src_dir}/calibration_transform.cpp
-  ${phd_src_dir}/guide_rate_probe.cpp
+  ${phd_src_dir}/alpaca_errors.cpp
   ${phd_src_dir}/rotator_angle.cpp
 )
 target_link_libraries(test_calibration_adapt PRIVATE phd_test_common)
@@ -572,6 +572,7 @@ add_test(NAME test_log_limits COMMAND test_log_limits)
 ############################################################################
 add_executable(test_guide_rate_probe
   ${PHD_TESTS_DIR}/equipment/test_guide_rate_probe.cpp
+  ${phd_src_dir}/alpaca_errors.cpp
   ${phd_src_dir}/guide_rate_probe.cpp
 )
 target_link_libraries(test_guide_rate_probe PRIVATE phd_test_common)

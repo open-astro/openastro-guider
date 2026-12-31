@@ -592,6 +592,8 @@ TEST(RequestRefused, NotWhenTheServerMayHaveActed)
     for (long curlCode : { kCurleOperationTimedOut, kCurleGotNothing, kCurleRecvError, kCurlePartialFile, kCurleSendError,
                            AlpacaErrors::kCurlAbortedByCallback })
         EXPECT_FALSE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Transport, 0, 0, "x", curlCode))) << curlCode;
+    for (long status : { 502L, 504L }) // a proxy's
+        EXPECT_FALSE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Http, status, 0, "x"))) << status;
     EXPECT_FALSE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Parse, 200, 0, "bad JSON")));
     EXPECT_FALSE(AlpacaErrors::RequestRefused(AlpacaErrors::CallError())); // the call succeeded
 }

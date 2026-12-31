@@ -156,7 +156,7 @@ TEST(CalibrationCodec, KeysReadAreTheKeysWritten)
     CalibrationRecord got;
     ASSERT_TRUE(LoadCalibration(store, &got));
     EXPECT_EQ(store.read, store.written);
-    EXPECT_EQ(store.written.size(), 13u);
+    EXPECT_EQ(store.written.size(), 14u);
 }
 
 TEST(CalibrationCodec, NoTimestampIsNoSavedCalibrationAndLeavesTheRecordAlone)
@@ -234,6 +234,21 @@ TEST(CalibrationCodec, OldValuesForNoRotatorAngleAreNotAngles)
         ASSERT_TRUE(LoadCalibration(store, &got));
         EXPECT_EQ(got.rotatorAngle.kind, c.kind) << c.saved;
     }
+}
+
+// Back to an older version and up again: it saved its sky angle and left the newer entries as they were
+TEST(CalibrationCodec, AnAngleAnOlderVersionSavedOverIsASkyAngle)
+{
+    MapStore store;
+    CalibrationRecord c = Sample();
+    c.rotatorAngle = { 12.5, RotatorAngleKind::Mechanical, true };
+    SaveCalibration(store, c, "t");
+    store.doubles["rotatorAngle"] = 42.5;
+    CalibrationRecord got;
+    ASSERT_TRUE(LoadCalibration(store, &got));
+    EXPECT_EQ(got.rotatorAngle.degrees, 42.5);
+    EXPECT_EQ(got.rotatorAngle.kind, RotatorAngleKind::Sky);
+    EXPECT_FALSE(got.rotatorAngle.reversed.has_value());
 }
 
 TEST(CalibrationCodec, TheRotatorReversedSettingRoundTrips)

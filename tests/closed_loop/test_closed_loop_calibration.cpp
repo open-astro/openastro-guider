@@ -985,18 +985,19 @@ TYPED_TEST(Calibration, AssumeOrthogonalSnapsYAngleToTheNearerRightAngle)
         CalOutcome o = RunCalibration<TypeParam>(sim, s);
         ASSERT_EQ(o.outcome, Outcome::Complete);
         const Measured& m = o.measured;
+        // the part of the North leg square to RA; the twin took the whole leg unless it assumed square axes (#349)
+        const bool squareRate = assume || !std::is_same_v<TypeParam, LegacyTwinRun>;
+        EXPECT_NEAR(m.yRate, squareRate ? kRate * std::cos(Radians(10.)) : kRate, 1e-12);
         if (assume)
         {
             // true North is at -50 deg; xAngle + 90 = -60 is nearer than xAngle - 90 = 120
             EXPECT_EQ(m.yAngle, NormAngle(m.xAngle + M_PI / 2.));
             EXPECT_NEAR(Degrees(m.yAngle), -60., 1e-9);
-            EXPECT_NEAR(m.yRate, kRate * std::cos(Radians(10.)), 1e-12);
             EXPECT_TRUE(o.HasDebug("Assuming orthogonal axes"));
         }
         else
         {
             EXPECT_NEAR(Degrees(m.yAngle), -50., 1e-9);
-            EXPECT_NEAR(m.yRate, kRate, 1e-12);
         }
     }
 }

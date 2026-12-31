@@ -47,6 +47,8 @@ namespace
     constexpr double BACKLASH_MIN_F = 6.;
     // 1 - correlation^2 of pulses and time below which they cannot be told apart
     constexpr double MIN_INDEPENDENCE = 1e-6;
+    // The most the drift may move the star over the West leg, as a part of what the pulses moved it
+    constexpr double MAX_DRIFT_SHARE = 0.5;
 
     struct Solution
     {
