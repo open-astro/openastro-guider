@@ -125,6 +125,7 @@ WX_DEFINE_ARRAY_DOUBLE(double, ArrayOfDbl);
 #include "stepguiders.h"
 #include "rotators.h"
 #include "image_math.h"
+#include "steady_timer.h"
 #include "equipment_manager.h"
 #include "myframe.h"
 #include "debuglog.h"
@@ -170,6 +171,7 @@ public:
     void OnInitCmdLine(wxCmdLineParser& parser);
     bool OnCmdLineParsed(wxCmdLineParser& parser);
     void TerminateApp();
+    static void PostToMainThread(const std::function<void()>& call); // from any thread
     void RestartApp();
     void HandleRestart();
     wxSingleInstanceChecker *CreateInstanceChecker() const;

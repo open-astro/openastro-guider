@@ -765,9 +765,10 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
         int requestedXAmount = plan.raMs;
         MoveResultInfo xMoveResult;
         // Time the moves: the worker starts the next exposure only after they return (#119)
-        wxStopWatch moveWatch;
+        monotonic_timers::RunTimer moveWatch;
+        moveWatch.Start();
         MOVE_RESULT xResult = MoveAxis(xDirection, requestedXAmount, moveOptions, &xMoveResult);
-        long raMoveMs = moveWatch.Time();
+        long raMoveMs = (long) moveWatch.ElapsedMs();
 
         MoveResultInfo yMoveResult;
         int requestedYAmount = plan.decMs;
@@ -791,7 +792,7 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
         result = static_cast<MOVE_RESULT>(guide_move_plan::OffsetResult(static_cast<guide_move_plan::MoveResult>(xResult),
                                                                         static_cast<guide_move_plan::MoveResult>(yResult)));
 
-        long moveMs = moveWatch.Time();
+        long moveMs = (long) moveWatch.ElapsedMs();
         Debug.Write(
             wxString::Format("guide step move time %ld ms (RA %ld ms, Dec %ld ms)\n", moveMs, raMoveMs, moveMs - raMoveMs));
 

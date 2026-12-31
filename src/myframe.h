@@ -173,7 +173,7 @@ public:
     double Stretch_gamma;
     unsigned int m_frameCounter;
     wxDateTime m_guidingStarted;
-    wxStopWatch m_guidingElapsed;
+    monotonic_timers::RunTimer m_guidingElapsed;
     Star::FindMode m_starFindMode;
     double m_minStarHFD;
     bool m_rawImageMode;
@@ -402,7 +402,7 @@ inline double MyFrame::GetPixelScale(double pixelSizeMicrons, int focalLengthMm,
 
 inline double MyFrame::TimeSinceGuidingStarted() const
 {
-    return (double) m_guidingElapsed.Time() / 1000.0;
+    return m_guidingElapsed.ElapsedS();
 }
 
 inline Star::FindMode MyFrame::GetStarFindMode() const

@@ -163,7 +163,7 @@ private:
     void CancelProbeFor(GearDevice dev);
     void StartConnectRetryTimer();
     void LogNextRetry(GearDevice dev);
-    void OnConnectRetryTimer(wxTimerEvent& event);
+    void OnConnectRetryTimer();
     void OnProbeDone(GearDevice dev, uint64_t token);
     void RetryConnect(GearDevice dev);
 
@@ -171,7 +171,7 @@ private:
     // probe thread, which reads only its own copy of the target and m_probeCancel and hands its result back through
     // m_probeHandoff and a CallAfter.
     ConnectRetry::Tracker m_connectRetry;
-    wxTimer m_connectRetryTimer;
+    SteadyTimer m_connectRetryTimer;
     bool m_connectRetryStopped; // shutting down: no more attempts
     wxString m_lastConnectError[3]; // the reason of each device's last failed connect, for the RPC error texts
     std::string m_retryDeferral[3]; // the gate a due attempt last waited on, logged once per stretch

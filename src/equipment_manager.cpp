@@ -38,12 +38,10 @@ std::vector<std::wstring> ListItems(const wxArrayString& list)
 } // namespace
 
 EquipmentManager::EquipmentManager()
-    : m_connectRetryStopped(false), m_probeCancel(false), m_probeRunning(false), m_probeDevice(GearDevice::Camera),
-      m_probeToken(0), m_camera(nullptr), m_mount(nullptr), m_rotator(nullptr), m_session(*this)
+    : m_connectRetryTimer([this]() { OnConnectRetryTimer(); }, PhdApp::PostToMainThread), m_connectRetryStopped(false),
+      m_probeCancel(false), m_probeRunning(false), m_probeDevice(GearDevice::Camera), m_probeToken(0), m_camera(nullptr),
+      m_mount(nullptr), m_rotator(nullptr), m_session(*this)
 {
-    // the #104 timer and the probe thread's CallAfter both target the manager
-    m_connectRetryTimer.SetOwner(this);
-    Bind(wxEVT_TIMER, &EquipmentManager::OnConnectRetryTimer, this, m_connectRetryTimer.GetId());
 }
 
 EquipmentManager::~EquipmentManager()
@@ -1049,10 +1047,13 @@ std::string EquipmentManager::LastConnectError(GearDevice dev) const
 void EquipmentManager::StartConnectRetryTimer()
 {
     if (!m_connectRetryStopped && RetryEnabled() && !m_connectRetryTimer.IsRunning())
-        m_connectRetryTimer.Start(ConnectRetry::kTimerTickMs);
+    {
+        if (!m_connectRetryTimer.Start(ConnectRetry::kTimerTickMs))
+            Debug.Write("connect retry: cannot start the timer thread\n");
+    }
 }
 
-void EquipmentManager::OnConnectRetryTimer(wxTimerEvent&)
+void EquipmentManager::OnConnectRetryTimer()
 {
     if (m_connectRetryStopped || !RetryEnabled() || !m_connectRetry.AnyRetrying())
     {

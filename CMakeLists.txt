@@ -180,6 +180,8 @@ set(cam_SRC
   ${phd_src_dir}/gear_selection.h
   ${phd_src_dir}/gear_session.cpp
   ${phd_src_dir}/gear_session.h
+  ${phd_src_dir}/steady_timer.cpp
+  ${phd_src_dir}/steady_timer.h
   ${phd_src_dir}/connect_retry.cpp
   ${phd_src_dir}/connect_retry.h
   ${phd_src_dir}/connect_probe.cpp

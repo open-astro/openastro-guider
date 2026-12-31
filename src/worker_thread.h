@@ -36,6 +36,8 @@
 #ifndef WORKER_THREAD_H_INCLUDED
 #define WORKER_THREAD_H_INCLUDED
 
+#include "monotonic_timers.h"
+
 #include <atomic>
 
 class MyFrame;
@@ -275,12 +277,18 @@ public:
     }
 };
 
-class Watchdog : public wxStopWatch
+// On the steady clock (#369)
+class Watchdog
 {
+    monotonic_timers::RunTimer m_timer;
     long m_timeout_ms;
 
 public:
-    Watchdog(unsigned int timeout_ms, unsigned int grace_period_ms) : m_timeout_ms(timeout_ms + grace_period_ms) { }
+    Watchdog(unsigned int timeout_ms, unsigned int grace_period_ms) : m_timeout_ms(timeout_ms + grace_period_ms)
+    {
+        m_timer.Start();
+    }
+    long Time() const { return (long) m_timer.ElapsedMs(); }
     bool Expired(void) const { return Time() > m_timeout_ms; }
 };
 

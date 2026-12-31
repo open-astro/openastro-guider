@@ -7322,7 +7322,7 @@ bool EventServer::EventServerStart(unsigned int instanceId)
     m_serverSocket->SetNotify(wxSOCKET_CONNECTION_FLAG);
     m_serverSocket->Notify(true);
 
-    m_configEventDebouncer = new wxTimer();
+    m_configEventDebouncer = new SteadyTimer([]() {}, PhdApp::PostToMainThread);
 
     Debug.Write(wxString::Format("event server started, listening on port %u\n", port));
 
@@ -7915,7 +7915,7 @@ void EventServer::NotifyConfigurationChange()
 
     Ev ev("ConfigurationChange");
     do_notify(m_eventServerClients, ev);
-    m_configEventDebouncer->StartOnce(0);
+    m_configEventDebouncer->StartOnce();
 }
 
 // ── ARA integration events (PHD2-GAP gaps 1-2) ─────────────────────────────
