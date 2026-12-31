@@ -566,7 +566,8 @@ void PhdController::UpdateControllerState(bool frameDropped)
         case STATE_SETTLE_BEGIN:
             if (ctrl.settleOp == OP_GUIDE && host().GuiderIsCalibrating())
             {
-                // entering guiding cleared the calibration (an image scale change) and started a new one (#255)
+                // entering guiding cleared the calibration (an image scale change, or an unknown
+                // rotator turn, #346) and started a new one (#255)
                 Debug.AddLine("PhdController: guider calibrating, wait for the calibration before settling");
                 if (ctrl.useStickyLock && !ctrl.haveSaveSticky)
                 {

@@ -326,9 +326,10 @@ static bool PulseGuideInterruptRequested()
     return WorkerThread::InterruptRequested() != 0;
 }
 
-Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
+Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration, bool *refused)
 {
     MOVE_RESULT result = MOVE_OK;
+    *refused = true; // until the request goes out
 
     try
     {
@@ -410,7 +411,9 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration)
         // while the pulse runs has already spent that time, and it must not be waited for again.
         monotonic_timers::RunTimer swatch; // the steady clock (#369)
         swatch.Start();
-        if (!m_client->PutAction(endpoint, "PulseGuide", params, &errorCode, nullptr, &callError, &limits))
+        const bool accepted = m_client->PutAction(endpoint, "PulseGuide", params, &errorCode, nullptr, &callError, &limits);
+        *refused = AlpacaErrors::RequestRefused(callError);
+        if (!accepted)
         {
             if (callError.kind == AlpacaErrors::CallError::Kind::Transport &&
                 callError.curlCode == AlpacaErrors::kCurlAbortedByCallback)

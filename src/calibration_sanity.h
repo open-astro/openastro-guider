@@ -40,6 +40,8 @@
 #ifndef CALIBRATION_SANITY_H_INCLUDED
 #define CALIBRATION_SANITY_H_INCLUDED
 
+#include <optional>
+
 namespace calibration_sanity
 {
 
@@ -69,6 +71,9 @@ struct Input
     int decStepCount = 0;
     double xAngle = 0.;
     double yAngle = 0.;
+    // The Dec angle worked out another way, when there is one (calibration_run::Measured::yAngleRaDriftKept): the axes
+    // are only reported when both are off
+    std::optional<double> yAngleOther;
     double xRate = 0.;
     double yRate = 0.;
     double declination = UNKNOWN_DEC;
@@ -82,7 +87,7 @@ struct Input
     double oldImageScale = 0.;
 
     bool decCompEnabled = true; // Mount::DecCompensationEnabled()
-    double decCompLimit = 0.; // Scope::DEC_COMP_LIMIT
+    double rateCheckMaxDec = 0.; // calibration_transform::DEC_COMP_ALERT_DEG, in radians
 };
 
 struct Result

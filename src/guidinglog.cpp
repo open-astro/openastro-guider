@@ -82,11 +82,11 @@ static wxString RotatorPosStr()
 {
     if (!pRotator)
         return "N/A";
-    double pos = Rotator::RotatorPosition();
-    if (pos == Rotator::POSITION_UNKNOWN)
+    RotatorAngle pos = Rotator::RotatorPosition();
+    if (!pos.Known())
         return "Unknown";
     else
-        return wxString::Format("%.1f", norm(pos, 0.0, 360.0));
+        return wxString::Format("%.1f", norm(pos.degrees, 0.0, 360.0));
 }
 
 // Angles in degrees, HA in hours, results in degrees

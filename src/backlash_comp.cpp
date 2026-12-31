@@ -615,8 +615,6 @@ BacklashTool::BacklashTool()
         m_lastStatus = _("Backlash measurement cannot be run - please re-run your mount calibration");
         Debug.Write("BLT: Could not get calibration data\n");
     }
-    m_backlashResultPx = 0;
-    m_backlashResultMs = 0;
     m_cumClearingDistance = 0;
     m_backlashExemption = false;
 }
@@ -651,7 +649,7 @@ void BacklashTool::StartMeasurement(double DriftPerMin)
     m_driftPerSec = DriftPerMin / 60.0;
     m_northBLSteps.clear();
     m_southBLSteps.clear();
-    m_northStats.ClearAll();
+    m_msmt = backlash_measure::Measurement();
     DecMeasurementStep(pFrame->pGuider->CurrentPosition());
 }
 
@@ -666,96 +664,41 @@ static bool OutOfRoom(const wxSize& frameSize, double camX, double camY, int mar
     return camX < margin || camY < margin || camX >= frameSize.GetWidth() - margin || camY >= frameSize.GetHeight() - margin;
 }
 
-// Measure the apparent backlash by looking at the first south moves, looking to see when the mount moves consistently at the
-// expected rate Goal is to establish a good seed value for backlash compensation, not to accurately measure the hardware
-// performance
-BacklashTool::MeasurementResults BacklashTool::ComputeBacklashPx(double *bltPx, int *bltMs, double *northRate)
+// How far the star drifted by itself since the first North pulse
+double BacklashTool::DriftPxSinceNorthStart() const
 {
-    double expectedAmount;
-    double expectedMagnitude;
-    double earlySouthMoves = 0;
-    double blPx = 0;
-    double northDelta = 0;
-    double driftPxPerFrame;
-    double nRate = 0.;
-    BacklashTool::MeasurementResults rslt;
+    return m_driftPerSec * m_msmtTimer.ElapsedMs() / 1000.;
+}
 
-    *bltPx = 0;
-    *bltMs = 0;
-    *northRate = m_lastDecGuideRate;
-    if (m_northBLSteps.size() > 3)
-    {
-        // figure out the drift-related corrections
-        double driftAmtPx = m_driftPerSec * m_msmtElapsedMs / 1000; // amount of drift in px for entire north measurement period
-        int stepCount = m_northStats.GetCount();
-        northDelta = m_northStats.GetSum();
-        nRate = fabs((northDelta - driftAmtPx) / (stepCount * m_pulseWidth)); // drift-corrected empirical measure of north rate
-        driftPxPerFrame = driftAmtPx / stepCount;
-        Debug.Write(
-            wxString::Format("BLT: Drift correction of %0.2f px applied to total north moves of %0.2f px, %0.3f px/frame\n",
-                             driftAmtPx, northDelta, driftPxPerFrame));
-        Debug.Write(wxString::Format("BLT: Empirical north rate = %.2f px/s \n", nRate * 1000));
+// Work out the backlash from the two legs. The goal is a good seed value for backlash compensation, not to accurately
+// measure the hardware performance.
+void BacklashTool::MeasureFromLegs()
+{
+    m_msmt = backlash_measure::Measure(m_northBLSteps, m_southBLSteps, m_pulseWidth, m_northDriftPx);
+    m_northRate = m_msmt.northRate > 0. ? m_msmt.northRate : m_lastDecGuideRate;
+    Debug.Write(
+        wxString::Format("BLT: Drift correction of %0.2f px applied to %d north moves, empirical north rate = %.2f px/s\n",
+                         m_northDriftPx, (int) m_northBLSteps.size() - 1, m_northRate * 1000));
+    Debug.Write(wxString::Format("BLT: Trial backlash amount is %0.2f px, %d ms, sigma = %0.2f px, %0.0f ms\n", m_msmt.px,
+                                 m_msmt.ms, m_msmt.sigmaPx, m_msmt.sigmaMs));
+}
 
-        // Compute an expected movement of 90% of the median delta north moves (px).  Use the 90% tolerance to accept situations
-        // where the south rate never matches the north rate yet the mount is moving consistently. Allow smoothing for odd
-        // mounts that produce sequences of short-long-short-long...
-        expectedAmount = 0.9 * m_northStats.GetMedian();
-        expectedMagnitude = fabs(expectedAmount);
-        int goodSouthMoves = 0;
-        double lastSouthMove = 0;
-        bool smoothing = false;
-        for (int step = 1; step < m_southBLSteps.size(); step++)
-        {
-            double southMove = m_southBLSteps[step] - m_southBLSteps[step - 1];
-            earlySouthMoves += southMove;
-            if (southMove < 0 &&
-                (fabs(southMove) >= expectedMagnitude ||
-                 fabs(southMove + lastSouthMove / 2.0) >
-                     expectedMagnitude)) // Big enough move and in the correct (south) direction
-            {
-                if (fabs(southMove) < expectedMagnitude)
-                    smoothing = true;
-                goodSouthMoves++;
-                // We want two consecutive south moves that meet or exceed the expected magnitude.  This sidesteps situations
-                // where the mount shows a "false start" south
-                if (goodSouthMoves == 2)
-                {
-                    if (smoothing)
-                        Debug.Write("BLT: Smoothing applied to south data points\n");
-                    // bl = sum(expected moves) - sum(actual moves) - (drift correction for that period)
-                    blPx = step * expectedMagnitude -
-                        fabs(earlySouthMoves - step * driftPxPerFrame); // drift-corrected backlash amount
-                    if (blPx * nRate < -200)
-                        rslt = MEASUREMENT_SANITY; // large negative number
-                    else if (blPx >= 0.7 * northDelta)
-                        rslt = MEASUREMENT_TOO_FEW_NORTH; // bl large compared to total north moves
-                    else
-                        rslt = MEASUREMENT_VALID;
-                    if (blPx < 0)
-                    {
-                        Debug.Write(wxString::Format("BLT: Negative measurement = %0.2f px, forcing to zero\n", blPx));
-                        blPx = 0;
-                    }
-                    break;
-                }
-            }
-            else
-            {
-                if (goodSouthMoves > 0)
-                    goodSouthMoves--;
-            }
-            lastSouthMove = southMove;
-        }
-        if (goodSouthMoves < 2)
-            rslt = MEASUREMENT_TOO_FEW_SOUTH;
-    }
-    else
-        rslt = MEASUREMENT_TOO_FEW_NORTH;
-    // Update the ref variables
-    *bltPx = blPx;
-    *bltMs = (int) (blPx / nRate);
-    *northRate = nRate;
-    return rslt;
+// The trial pulses should have brought the star back to where the North moves began. A result that does not do that is
+// not reliable, whatever the reason: the mount may have stalled again after the steps it was measured on (#350).
+void BacklashTool::CheckTrial(double decLocation)
+{
+    double pixelScale = pFrame->GetCameraPixelScale();
+    double driftPx = DriftPxSinceNorthStart();
+    double missPx = decLocation - m_markerPoint.Y - driftPx;
+    const double tolerancePx = TRIAL_TOLERANCE_AS / pixelScale;
+    bool missed = backlash_measure::TrialMissed(m_msmt, m_southBLSteps, decLocation, missPx, tolerancePx);
+    Debug.Write(wxString::Format(
+        "BLT: Trial backlash pulse ended %0.2f px (%0.1f a-s) %s of the start of the north moves, "
+        "drift of %0.2f px removed, up to %0.2f px allowed: %s\n",
+        fabs(missPx), fabs(missPx) * pixelScale, missPx > 0. ? "north (under-shot)" : "south (over-shot)", driftPx,
+        wxMax(m_msmt.trialMarginPx, tolerancePx), missed ? "result is not reliable" : "result confirmed"));
+    if (missed)
+        m_msmt.result = backlash_measure::Result::TrialMissed;
 }
 
 void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
@@ -764,7 +707,6 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
     double amt = 0;
     // double fakeDeltas []= {0, -5, -2, 2, 4, 5, 5, 5, 5 };
     PHD_Point currMountLocation;
-    double tol;
     auto guider = pFrame->pGuider;
     auto frameSize = guider->CurrentImage()->Size;
     try
@@ -796,7 +738,6 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
                 m_lastClearRslt = 0;
                 m_cumClearingDistance = 0;
                 m_backlashExemption = false;
-                m_Rslt = MEASUREMENT_VALID;
                 // Get this state machine in synch with the guider state machine - let it drive us, starting with backlash
                 // clearing step
                 m_bltState = BLT_STATE_CLEAR_NORTH;
@@ -873,7 +814,7 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
                 else
                 {
                     m_lastStatus = _("Could not clear North backlash - test failed");
-                    m_Rslt = MEASUREMENT_BL_NOT_CLEARED;
+                    m_msmt.result = backlash_measure::Result::NotCleared;
                     throw(wxString("BLT: Could not clear north backlash"));
                 }
             }
@@ -891,10 +832,7 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
                 auto maxPulse = (int) floor(0.7 * (double) guider->GetMaxMovePixels() / m_lastDecGuideRate);
                 m_pulseWidth = wxMin(m_pulseWidth, maxPulse);
                 m_stepCount = 0;
-                // Move 50% more than the backlash we cleared or >=8 secs, whichever is greater.  We want to leave plenty of
-                // room for giving South moves time to clear backlash and actually get moving
-                m_northPulseCount = wxMax((MAX_NORTH_PULSES + m_pulseWidth - 1) / m_pulseWidth,
-                                          totalBacklashCleared * 1.5 / m_pulseWidth); // Up to 8 secs
+                m_northPulseCount = backlash_measure::LegStepCount(m_pulseWidth, totalBacklashCleared);
 
                 Debug.Write(wxString::Format("BLT: Starting North moves at Dec=%0.2f\n", currMountLocation.Y));
                 m_msmtTimer.Start();
@@ -913,7 +851,6 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
                 if (m_stepCount >= 1)
                 {
                     deltaN = currMountLocation.Y - m_northBLSteps.back();
-                    m_northStats.AddGuideInfo(m_stepCount, deltaN, 0);
                 }
                 else
                 {
@@ -930,12 +867,11 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
             else
             {
                 // Either got finished or ran out of room
-                m_msmtElapsedMs = m_msmtTimer.ElapsedMs();
+                m_northDriftPx = DriftPxSinceNorthStart();
                 double deltaN = 0;
                 if (m_stepCount >= 1)
                 {
                     deltaN = currMountLocation.Y - m_northBLSteps.back();
-                    m_northStats.AddGuideInfo(m_stepCount, deltaN, 0);
                 }
                 Debug.Write(wxString::Format(
                     "BLT: North pulses ended at Dec location %0.2f, TotalDecDelta=%0.2f px, LastDeltaDec = %0.2f\n",
@@ -947,7 +883,7 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
                     {
                         m_lastStatus = _("Star too close to edge for accurate measurement of backlash. Choose a star farther "
                                          "from the edge.");
-                        m_Rslt = MEASUREMENT_TOO_FEW_NORTH;
+                        m_msmt.result = backlash_measure::Result::TooFewNorth;
                         throw(wxString("BLT: Too few north moves"));
                     }
                     Debug.Write("BLT: North pulses truncated, too close to frame edge\n");
@@ -975,106 +911,38 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
             // Now see where we ended up - fall through to computing and testing a correction
             Debug.Write(wxString::Format("BLT: South pulses ended at Dec location %0.2f\n", currMountLocation.Y));
             m_southBLSteps.push_back(currMountLocation.Y);
-            m_endSouth = currMountLocation;
             m_bltState = BLT_STATE_TEST_CORRECTION;
-            m_stepCount = 0;
+            MeasureFromLegs();
+            if (m_msmt.result == backlash_measure::Result::Erratic)
+            {
+                m_lastStatus = _("Dec movements too erratic or seeing too poor - test failed");
+                throw(wxString("BLT: Calculation failed sanity check"));
+            }
+            if (m_msmt.result == backlash_measure::Result::TooFewSouth)
+            {
+                m_lastStatus = _("Mount never established consistent south moves - test failed");
+                throw(wxString("BLT: Too few acceptable south moves"));
+            }
+            m_trialMsLeft = m_msmt.ms;
             // fall through
 
         case BLT_STATE_TEST_CORRECTION:
-            if (m_stepCount == 0)
+            // This should put us back to where we issued the first North pulse. In more than one pulse if need be: one
+            // must not push the guide star outside the tracking region
+            if (m_trialMsLeft > 0)
             {
-                m_Rslt = ComputeBacklashPx(&m_backlashResultPx, &m_backlashResultMs, &m_northRate);
-                if (m_Rslt != MEASUREMENT_VALID)
-                {
-                    // Abort the test and show an explanatory status in the GA dialog
-                    switch (m_Rslt)
-                    {
-                    case MEASUREMENT_SANITY:
-                        m_lastStatus = _("Dec movements too erratic - test failed");
-                        throw(wxString("BLT: Calculation failed sanity check"));
-                        break;
-                    case MEASUREMENT_TOO_FEW_NORTH:
-                        // Don't throw an exception - the test was completed but the bl result is not accurate - handle it in
-                        // the GA UI
-                        break;
-                    case MEASUREMENT_TOO_FEW_SOUTH:
-                        m_lastStatus = _("Mount never established consistent south moves - test failed");
-                        throw(wxString("BLT: Too few acceptable south moves"));
-                        break;
-                    default:
-                        break;
-                    }
-                }
-
-                double sigmaPx;
-                double sigmaMs;
-                GetBacklashSigma(&sigmaPx, &sigmaMs);
-                Debug.Write(wxString::Format("BLT: Trial backlash amount is %0.2f px, %d ms, sigma = %0.1f px\n",
-                                             m_backlashResultPx, m_backlashResultMs, sigmaPx));
-                if (m_backlashResultMs > 0)
-                {
-                    // Don't push the guide star outside the tracking region
-                    if (m_backlashResultPx < guider->GetMaxMovePixels())
-                    {
-                        m_lastStatus = wxString::Format(_("Issuing test backlash correction of %d ms"), m_backlashResultMs);
-                        Debug.Write(m_lastStatus + "\n");
-                        // This should put us back roughly to where we issued the big North pulse unless the backlash is very
-                        // large
-                        pFrame->ScheduleAxisMove(m_scope, SOUTH, m_backlashResultMs, MOVEOPTS_CALIBRATION_MOVE);
-                        m_stepCount++;
-                        break;
-                    }
-                    else
-                    {
-                        int maxFrameMove = (int) floor((double) 0.8 * guider->GetMaxMovePixels() / m_northRate);
-                        Debug.Write(
-                            wxString::Format("BLT: Clearing pulse is very large, issuing max S move of %d\n", maxFrameMove));
-                        pFrame->ScheduleAxisMove(m_scope, SOUTH, maxFrameMove,
-                                                 MOVEOPTS_CALIBRATION_MOVE); // One more pulse to cycle the state machine
-                        m_stepCount = 0;
-                        // Can't fine-tune the pulse size, just try to restore the star to < MaxMove of error
-                        m_bltState = BLT_STATE_RESTORE;
-                        break;
-                    }
-                }
-                else
-                {
-                    m_bltState = BLT_STATE_RESTORE;
-                    m_stepCount = 0;
-                    // fall through, no need for test pulse
-                }
+                int maxPulse = wxMax((int) floor(0.8 * guider->GetMaxMovePixels() / m_northRate), 1);
+                int pulse = wxMin(m_trialMsLeft, maxPulse);
+                m_trialMsLeft -= pulse;
+                m_lastStatus = wxString::Format(_("Issuing test backlash correction of %d ms"), pulse);
+                Debug.Write(wxString::Format("BLT: Issuing test backlash correction of %d ms, %d ms to follow\n", pulse,
+                                             m_trialMsLeft));
+                pFrame->ScheduleAxisMove(m_scope, SOUTH, pulse, MOVEOPTS_CALIBRATION_MOVE);
+                break;
             }
-            // See how close we came, maybe fine-tune a bit
-            if (m_bltState == BLT_STATE_TEST_CORRECTION)
-            {
-                Debug.Write(
-                    wxString::Format("BLT: Trial backlash pulse resulted in net DecDelta = %0.2f px, Dec Location %0.2f\n",
-                                     decDelta, currMountLocation.Y));
-                auto pixelScale = pFrame->GetCameraPixelScale();
-                tol = (double) TRIAL_TOLERANCE_AS / pixelScale; // tolerance in units of px
-                if (fabs(decDelta) > tol) // decDelta = (current - markerPoint)
-                {
-                    double pulse_delta = fabs(currMountLocation.Y - m_endSouth.Y); // How far we moved with the test pulse
-                    double target_delta = fabs(m_markerPoint.Y - m_endSouth.Y); // How far we needed to go
-                    if ((m_endSouth.Y - m_markerPoint.Y) * decDelta < 0) // Sign change, went too far
-                    {
-                        // m_backlashResultMs *= target_delta / pulse_delta;
-                        Debug.Write(
-                            wxString::Format("BLT: Nominal backlash value over-shot by %0.2f X\n", target_delta / pulse_delta));
-                    }
-                    else
-                    {
-                        Debug.Write(wxString::Format("BLT: Nominal backlash value under-shot by %0.2f X\n",
-                                                     target_delta / pulse_delta));
-                    }
-                }
-                else
-                    Debug.Write(wxString::Format("BLT: Nominal backlash pulse resulted in final delta of %0.1f a-s\n",
-                                                 fabs(decDelta) * pixelScale));
-            }
-
+            CheckTrial(currMountLocation.Y);
             m_bltState = BLT_STATE_RESTORE;
-            Debug.Write("BLT: normal result, moving to state=restore\n");
+            Debug.Write("BLT: moving to state=restore\n");
             m_stepCount = 0;
             // fall through
 
@@ -1111,7 +979,9 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
             // fall through
 
         case BLT_STATE_WRAPUP:
-            m_lastStatus = _("Measurement complete");
+            m_lastStatus = m_msmt.result == backlash_measure::Result::TrialMissed
+                ? _("Test correction did not bring the star back - result not reliable")
+                : _("Measurement complete");
             CleanUp();
             m_bltState = BLT_STATE_COMPLETED;
             break; // This will cycle the guider state machine and get normal guiding going
@@ -1136,23 +1006,6 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
     }
 
     Debug.Write("BLT: Exiting DecMeasurementStep\n");
-}
-
-void BacklashTool::GetBacklashSigma(double *SigmaPx, double *SigmaMs)
-{
-    if ((m_Rslt == MEASUREMENT_VALID || m_Rslt == BacklashTool::MEASUREMENT_TOO_FEW_NORTH) && m_northStats.GetCount() > 1)
-    {
-        // Sigma of mean for north moves + sigma of two measurements going south, added in quadrature
-        double variance = m_northStats.GetVariance();
-        int count = m_northStats.GetCount();
-        *SigmaPx = sqrt((variance / count) + (2 * variance / (count - 1)));
-        *SigmaMs = *SigmaPx / m_northRate;
-    }
-    else
-    {
-        *SigmaPx = 0;
-        *SigmaMs = 0;
-    }
 }
 
 void BacklashTool::CleanUp()

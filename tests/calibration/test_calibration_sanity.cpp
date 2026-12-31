@@ -15,8 +15,6 @@ using namespace calibration_sanity;
 namespace
 {
 
-const double DEC_COMP_LIMIT = M_PI / 2.0 * 2.0 / 3.0; // Scope::DEC_COMP_LIMIT
-
 double Rad(double deg)
 {
     return deg * M_PI / 180.;
@@ -37,7 +35,7 @@ Input Clean()
     in.decGuideSpeed = 0.002;
     in.imageScale = 1.93;
     in.decCompEnabled = true;
-    in.decCompLimit = DEC_COMP_LIMIT;
+    in.rateCheckMaxDec = Rad(60.); // calibration_transform::DEC_COMP_ALERT_DEG
     return in;
 }
 
@@ -92,6 +90,15 @@ TEST(CalibrationSanity, NonOrthogonalAxes)
     // a mirrored Dec axis (+90 instead of -90) is orthogonal
     in.yAngle = in.xAngle + Rad(90.);
     EXPECT_EQ(Classify(in).issue, Issue::None);
+
+    // the Dec angle worked out two ways: only an error in both is one of the axes, and the smaller one is told
+    in.yAngle = in.xAngle - Rad(70.);
+    in.yAngleOther = in.xAngle - Rad(85.);
+    EXPECT_EQ(Classify(in).issue, Issue::None);
+    in.yAngleOther = in.xAngle - Rad(75.);
+    r = Classify(in);
+    EXPECT_EQ(r.issue, Issue::Angle);
+    EXPECT_NEAR(r.nonOrthoDeg, 15., 1e-9);
 }
 
 TEST(CalibrationSanity, RatesThatDoNotFollowCosDec)

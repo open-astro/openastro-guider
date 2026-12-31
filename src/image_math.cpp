@@ -34,6 +34,7 @@
 
 #include "phd.h"
 #include "image_math.h"
+#include "bad_pixels.h"
 #include "rect_math.h"
 
 #include <wx/wfstream.h>
@@ -945,19 +946,6 @@ void DefectMapDarks::LoadDarks()
     filteredDark.Load(DefectMapFilterPath());
 }
 
-struct BadPx
-{
-    unsigned short x;
-    unsigned short y;
-    int v;
-
-    BadPx();
-    BadPx(int x_, int y_, int v_) : x(x_), y(y_), v(v_) { }
-    bool operator<(const BadPx& rhs) const { return v < rhs.v; }
-};
-
-typedef std::set<BadPx> BadPxSet;
-
 struct DefectMapBuilderImpl
 {
     DefectMapDarks *darks;
@@ -965,10 +953,11 @@ struct DefectMapBuilderImpl
     wxArrayString mapInfo;
     int aggrCold;
     int aggrHot;
-    BadPxSet coldPx;
-    BadPxSet hotPx;
-    BadPxSet::const_iterator coldPxThresh;
-    BadPxSet::const_iterator hotPxThresh;
+    int noiseFloor = 0;
+    BadPxList coldPx; // the pixels above the noise floor, so a selection from them is too, whatever its threshold
+    BadPxList hotPx;
+    BadPxList::const_iterator coldPxThresh;
+    BadPxList::const_iterator hotPxThresh;
     unsigned int coldPxSelected = 0;
     unsigned int hotPxSelected = 0;
     bool threshValid;
@@ -1005,33 +994,16 @@ void DefectMapBuilder::Init(DefectMapDarks& darks)
 
     // load potential defects
 
-    int thresh = (int) (AggrToSigma(100) * stats.stdev);
+    // The aggressiveness thresholds are fractions of the dark's standard deviation. With few hot pixels that is mostly
+    // noise, and a threshold below the noise would take most of the picture for defects.
+    m_impl->noiseFloor = NoiseFloor(darks.masterDark.ImageData, darks.filteredDark.ImageData, darks.masterDark.NPixels);
+    int thresh = std::max((int) (AggrToSigma(100) * stats.stdev), m_impl->noiseFloor);
 
-    Debug.Write(wxString::Format("DefectMapBuilder: load potential defects thresh = %d\n", thresh));
+    Debug.Write(wxString::Format("DefectMapBuilder: load potential defects thresh = %d noise floor = %d\n", thresh,
+                                 m_impl->noiseFloor));
 
-    usImage& dark = m_impl->darks->masterDark;
-    usImage& medianFilt = m_impl->darks->filteredDark;
-
-    m_impl->coldPx.clear();
-    m_impl->hotPx.clear();
-
-    for (int y = 0; y < dark.Size.GetHeight(); y++)
-    {
-        for (int x = 0; x < dark.Size.GetWidth(); x++)
-        {
-            int filt = (int) medianFilt.Pixel(x, y);
-            int val = (int) dark.Pixel(x, y);
-            int v = val - filt;
-            if (v > thresh)
-            {
-                m_impl->hotPx.insert(BadPx(x, y, v));
-            }
-            else if (-v > thresh)
-            {
-                m_impl->coldPx.insert(BadPx(x, y, -v));
-            }
-        }
-    }
+    FindBadPixels(darks.masterDark.ImageData, darks.filteredDark.ImageData, darks.masterDark.Size.GetWidth(),
+                  darks.masterDark.Size.GetHeight(), thresh, &m_impl->coldPx, &m_impl->hotPx);
 
     Debug.Write(
         wxString::Format("DefectMapBuilder: Loaded %d cold %d hot\n", (int) m_impl->coldPx.size(), (int) m_impl->hotPx.size()));
@@ -1063,11 +1035,11 @@ static void FindThresh(DefectMapBuilderImpl *impl)
     Debug.Write(wxString::Format("DefectMap: find thresholds aggr:(%d,%d) sigma:(%.1f,%.1f) px:(%+d,%+d)\n", impl->aggrCold,
                                  impl->aggrHot, multCold, multHot, -coldThresh, hotThresh));
 
-    impl->coldPxThresh = impl->coldPx.lower_bound(BadPx(0, 0, coldThresh));
-    impl->hotPxThresh = impl->hotPx.lower_bound(BadPx(0, 0, hotThresh));
+    impl->coldPxThresh = FirstAtThreshold(impl->coldPx, coldThresh);
+    impl->hotPxThresh = FirstAtThreshold(impl->hotPx, hotThresh);
 
-    impl->coldPxSelected = std::distance(impl->coldPxThresh, impl->coldPx.end());
-    impl->hotPxSelected = std::distance(impl->hotPxThresh, impl->hotPx.end());
+    impl->coldPxSelected = std::distance(impl->coldPxThresh, impl->coldPx.cend());
+    impl->hotPxSelected = std::distance(impl->hotPxThresh, impl->hotPx.cend());
 
     Debug.Write(
         wxString::Format("DefectMap: find thresholds found (%d,%d)\n", (int) impl->coldPxSelected, (int) impl->hotPxSelected));
@@ -1087,11 +1059,11 @@ int DefectMapBuilder::GetHotPixelCnt() const
     return m_impl->hotPxSelected;
 }
 
-inline static unsigned int emit_defects(DefectMap& defectMap, BadPxSet::const_iterator p0, BadPxSet::const_iterator p1,
+inline static unsigned int emit_defects(DefectMap& defectMap, BadPxList::const_iterator p0, BadPxList::const_iterator p1,
                                         double stdev, int sign, bool verbose)
 {
     unsigned int cnt = 0;
-    for (BadPxSet::const_iterator it = p0; it != p1; ++it, ++cnt)
+    for (BadPxList::const_iterator it = p0; it != p1; ++it, ++cnt)
     {
         if (verbose)
         {
@@ -1131,6 +1103,7 @@ void DefectMapBuilder::BuildDefectMap(DefectMap& defectMap, bool verbose) const
 
     info.push_back(wxString::Format("DeltaCold: %+d", -deltaCold));
     info.push_back(wxString::Format("DeltaHot: %+d", deltaHot));
+    info.push_back(wxString::Format("Noise Floor: %d", m_impl->noiseFloor));
 
     if (verbose)
         Debug.Write(wxString::Format("DefectMap: deltaCold = %+d deltaHot = %+d\n", -deltaCold, deltaHot));

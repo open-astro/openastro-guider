@@ -192,12 +192,12 @@ static void LogGAResults(const GADetails& d)
     Debug.Write(str);
 }
 
-// How a completed backlash test ended, from the tool's measurement quality
-static ga_math::BacklashOutcome BacklashOutcomeOf(BacklashTool::MeasurementResults qual)
+// How a completed backlash test ended. One whose trial pulse missed has no usable result (#350).
+static ga_math::BacklashOutcome BacklashOutcomeOf(backlash_measure::Result result)
 {
-    if (qual == BacklashTool::MEASUREMENT_VALID)
+    if (result == backlash_measure::Result::Valid)
         return ga_math::BacklashOutcome::Valid;
-    if (qual == BacklashTool::MEASUREMENT_TOO_FEW_NORTH)
+    if (result == backlash_measure::Result::TooFewNorth)
         return ga_math::BacklashOutcome::Impaired;
     return ga_math::BacklashOutcome::Aborted;
 }
@@ -842,18 +842,18 @@ static void HeadlessGABacklashStep(const PHD_Point& camLoc)
     {
         try
         {
-            ga_math::BacklashOutcome outcome = BacklashOutcomeOf(blt->GetMeasurementQuality());
+            const backlash_measure::Measurement& msmt = blt->GetMeasurement();
+            ga_math::BacklashOutcome outcome = BacklashOutcomeOf(msmt.result);
             bool usable = ga_math::BacklashOutcomeUsable(outcome);
             if (usable)
             {
                 s_ga.backlashOutcome = outcome;
-                s_ga.backlashPx = blt->GetBacklashResultPx();
-                s_ga.backlashMs = blt->GetBacklashResultMs();
-                double bltSigmaPx;
-                blt->GetBacklashSigma(&bltSigmaPx, &s_ga.backlashSigmaMs);
+                s_ga.backlashPx = msmt.px;
+                s_ga.backlashMs = msmt.ms;
+                s_ga.backlashSigmaMs = msmt.sigmaMs;
                 wxString outStr;
-                s_ga.backlashInfo =
-                    FormatBacklashResult(outcome, s_ga.backlashMs, s_ga.backlashSigmaMs, s_ga.backlashPx, bltSigmaPx, &outStr);
+                s_ga.backlashInfo = FormatBacklashResult(outcome, s_ga.backlashMs, s_ga.backlashSigmaMs, s_ga.backlashPx,
+                                                         msmt.sigmaPx, &outStr);
                 outStr += "\n";
                 GuideLog.NotifyGAResult("Backlash=" + outStr);
                 Debug.Write("BLT: Reported result = " + outStr);
@@ -884,10 +884,11 @@ static void HeadlessGACheckAppState()
             return;
         if (s_ga.waitingForGuiding && guider->IsCalibrating())
         {
-            // entering guiding cleared the calibration (an image scale change, #255); the run's guide output is
-            // disabled, so it cannot calibrate
-            HeadlessGAFail(_("the calibration was cleared when guiding started (the image scale changed) - calibrate "
-                             "before running the Guiding Assistant"));
+            // entering guiding cleared the calibration (an image scale change, #255, or a rotator turn that is not
+            // known, #346); the run's guide output is disabled, so it cannot calibrate
+            HeadlessGAFail(_("the calibration was cleared when guiding started (the image scale changed, or it is "
+                             "not known how the rotator turned the camera) - calibrate before running the Guiding "
+                             "Assistant"));
             return;
         }
         if (s_ga.waitingForGuiding && guider->IsCalibratingOrGuiding())
@@ -1089,7 +1090,8 @@ void GuidingAssistant::ApiGetStatus(ApiStatus *st)
         st->polarAlignErrorArcmin = FiniteOrZero(ended ? s_ga.finalPaErrorArcmin : GAPolarAlignError(stats));
     }
 
-    if (s_ga.state == API_MEASURING_BACKLASH)
+    // after a test with no usable result it is still the last step, which says why
+    if (s_ga.state == API_MEASURING_BACKLASH || s_ga.backlashOutcome == ga_math::BacklashOutcome::Aborted)
         st->backlashStatus = s_ga.backlashStatus;
     st->backlashResult = ga_math::BacklashOutcomeName(s_ga.backlashOutcome);
 

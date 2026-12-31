@@ -77,8 +77,56 @@ double SimMount::DecPxPerMs() const
     return m_cfg.decPxPerMs;
 }
 
+void SimMount::PassTime(double ms)
+{
+    auto periodicError = [this]
+    { return m_cfg.raPeriodicErrorPx * std::sin(Radians(m_cfg.raPhaseDeg + 360. * m_timeMs / 1000. / m_cfg.raPeriodS)); };
+    const double before = periodicError();
+    m_timeMs += ms;
+    const double moved = periodicError() - before;
+    m_x += moved * std::cos(Radians(m_cfg.westAngleDeg));
+    m_y += moved * std::sin(Radians(m_cfg.westAngleDeg));
+    m_x += m_cfg.driftXPxPerS * ms / 1000.;
+    m_y += m_cfg.driftYPxPerS * ms / 1000.;
+}
+
+void SimMount::NextFrame()
+{
+    const int frames = 1 + m_cfg.lostPerFrame + m_loseNext;
+    m_loseNext = 0;
+    m_frameNumber += (unsigned int) frames;
+    PassTime(frames * m_cfg.exposureMs);
+}
+
+void SimMount::FailPulses(int count, const AlpacaErrors::CallError& error, bool moved)
+{
+    m_failPulses = count;
+    m_failPulsesError = error;
+    m_failPulsesMoved = moved;
+}
+
+void SimMount::RefusePulses(int count)
+{
+    AlpacaErrors::CallError error;
+    error.kind = AlpacaErrors::CallError::Kind::Alpaca;
+    error.httpStatus = 200;
+    error.alpacaError = 1280;
+    FailPulses(count, error, false);
+}
+
 void SimMount::Pulse(Dir dir, int ms)
 {
+    PassTime(ms);
+    m_lastPulseError = AlpacaErrors::CallError();
+    if (m_failPulses > 0)
+    {
+        --m_failPulses;
+        ++m_failedPulses;
+        m_lastPulseError = m_failPulsesError;
+        if (!m_failPulsesMoved)
+            return;
+    }
+
     m_pulses.emplace_back(dir, ms);
     if (ms <= 0)
         return;
@@ -88,8 +136,17 @@ void SimMount::Pulse(Dir dir, int ms)
     case Dir::West:
     case Dir::East:
     {
-        double sign = dir == Dir::West ? 1. : -1.;
-        double d = sign * RaPxPerMs() * ms;
+        bool west = dir == Dir::West;
+        if (west != m_raEngagedWest)
+        {
+            m_raEngagedWest = west;
+            m_raSlackMs = m_cfg.raBacklashMs;
+        }
+        double taken = std::min((double) ms, m_raSlackMs);
+        m_raSlackMs -= taken;
+
+        double sign = west ? 1. : -1.;
+        double d = sign * RaPxPerMs() * (ms - taken);
         double a = Radians(m_cfg.westAngleDeg);
         m_x += d * std::cos(a);
         m_y += d * std::sin(a);

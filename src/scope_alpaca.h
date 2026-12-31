@@ -70,7 +70,7 @@ public:
 
     bool HasNonGuiMove() override;
 
-    MOVE_RESULT Guide(GUIDE_DIRECTION direction, int durationMs) override;
+    MOVE_RESULT Guide(GUIDE_DIRECTION direction, int durationMs, bool *refused) override;
 
     double GetDeclinationRadians() override;
     bool GetGuideRates(double *pRAGuideRate, double *pDecGuideRate) override;

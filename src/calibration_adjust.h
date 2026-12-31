@@ -70,6 +70,12 @@ constexpr double IMAGE_SCALE_TOLERANCE = 0.01;
 // A rotator move (degrees) larger than this rotates the calibration
 constexpr double ROTATOR_TOLERANCE_DEG = 0.05;
 
+// A move (degrees) larger than this clears the calibration when the way the camera turned is not known
+// (RotatorAngleKind::MechanicalReversed). Leaving a smaller one out puts the angles off by the move at most: 2 deg
+// mixes 3.5% of one axis into the other, no more than a calibration's own angle error (1 px of star noise over its 25 px
+// is 2.3 deg), and is not worth a new calibration. The angle saved with the calibration stays, so that small moves add up.
+constexpr double ROTATOR_UNKNOWN_DIRECTION_TOLERANCE_DEG = 2.0;
+
 // Whether mount guide speeds now (curRa, curDec) differ from the calibration's (calRa, calDec,
 // both > 0) by more than GUIDE_SPEED_TOLERANCE on either axis
 bool GuideSpeedsChanged(double calRa, double calDec, double curRa, double curDec);
@@ -108,7 +114,8 @@ struct PointingInput
     double xRate = 0.; // Mount's m_xRate, the RA rate in use
     double newDeclination = calibration_codec::UNKNOWN_DEC; // radians
     int newPierSide = calibration_codec::PIER_SIDE_UNKNOWN;
-    double newRotatorAngle = calibration_codec::ROTATOR_POSITION_UNKNOWN; // degrees
+    RotatorAngle newRotatorAngle;
+    bool rotatorDirectionByHand = false; // RotatorDirection::byHand
     unsigned short binning = 1; // the camera's binning now
     double cameraPixelSize = 0.; // the camera's pixel size now (um)
     double profilePixelSize = 0.; // the profile's pixel size (um)
@@ -139,9 +146,16 @@ PointingPlan PlanPointing(const PointingInput& in);
 // The second half: decided from the calibration Mount has after the flip
 enum class RotatorAction
 {
-    None, // no rotator, or it has not moved
+    None, // no rotator, or it has not moved enough to matter
     UnknownAtCalibration, // alert and record the rotator angle, with no change to the angles
-    Rotate, // Mount stores the calibration with both angles turned back by the rotator's move
+    // the angle could not be read: alert, and keep the calibration and its rotator angle for the next guide start
+    ReadFailed,
+    // How the camera turned since the calibration cannot be known: the calibration holds another kind of rotator angle
+    // (saved before #346, or the driver, its Reverse or "rotator reversed" changed), or the rotator turned by more than
+    // ROTATOR_UNKNOWN_DIRECTION_TOLERANCE_DEG with the driver's Reverse on. Alert, and Mount clears the calibration,
+    // so guiding calibrates first.
+    TurnUnknown,
+    Rotate, // Mount stores the calibration with both angles turned by the rotator's move
 };
 
 struct PointingFinish
@@ -150,13 +164,13 @@ struct PointingFinish
     double rotatorDeltaDeg = 0.; // the move, for Rotate
     double xAngle = 0.; // the rotated angles, for Rotate
     double yAngle = 0.;
-    calibration_transform::DecComp decComp = calibration_transform::DecComp::None;
-    bool decCompensated = false; // Compensate with Dec comp enabled: xRate is the compensated rate
+    calibration_transform::DecComp decComp;
+    bool decCompensated = false; // decComp.compensate with Dec comp enabled: xRate is the compensated rate
     double clampedDeclination = 0.; // the Dec the compensation used, held within +-89 deg
     double xRate = 0.; // the RA rate to guide with: compensated, or the calibration's
 };
-PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, double newRotatorAngle, bool decCompEnabled,
-                              double decCompLimit);
+// cal is the calibration after the flip; in.cal, the one before it, is not read
+PointingFinish FinishPointing(const CalibrationRecord& cal, const PointingInput& in);
 
 // Both halves on a value copy of the state, as Mount runs them when the mount is calibrated at the flip
 // (calibratedAtFlip): each of Mount's SetCalibration calls stores the record it is given (isValid true)
@@ -166,6 +180,7 @@ struct PointingResult
     PointingPlan plan;
     PointingFinish finish;
     bool flipped = false; // the flip ran
+    bool calibrationCleared = false; // Mount::ClearCalibration, for TurnUnknown
     CalibrationRecord cal; // m_cal afterwards
     double xRate = 0.; // m_xRate afterwards
 };

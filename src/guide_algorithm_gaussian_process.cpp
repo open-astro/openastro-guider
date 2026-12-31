@@ -44,6 +44,7 @@
 #include "guide_algorithm_gaussian_process.h"
 #include "gaussian_process_guider.h"
 #include "guide_algorithm_gp_params.h"
+#include "image_scale.h"
 
 #include <ctime>
 
@@ -668,14 +669,14 @@ void GuideAlgorithmGaussianProcess::GuidingStarted()
         prev_side == guiding_pier_side_)
     {
         const double SECONDS_PER_HOUR = 60. * 60.;
-        const double SIDEREAL_SECONDS_PER_SEC = 0.9973;
 
         // Calculate ra shift, handling 0/24 boundary.
         // An increase in RA corresponds to a negative shift in "gear
         // time", i.e., an increase in RA means the worm moved
         // backwards relative to ordinary tracking
         ra_offset = norm(prev_ra - guiding_ra_, -12., 12.);
-        ra_offset *= SECONDS_PER_HOUR / SIDEREAL_SECONDS_PER_SEC; // RA hours to SI seconds
+        // RA hours to SI seconds: an hour of RA is 15 degrees of the worm wheel, which turns at the sidereal rate
+        ra_offset *= 15. * SECONDS_PER_HOUR / image_scale::SIDEREAL_ARCSEC_PER_SEC;
 
         double elapsed_time = std::chrono::duration<double>(now - guiding_stopped_time_).count();
         double worm_offset = elapsed_time + ra_offset;
@@ -749,15 +750,11 @@ static double GetRAGuideRate(const Mount *mount)
     CalibrationDetails calDetails;
     mount->LoadCalibrationDetails(&calDetails);
 
-    double guide_speed = 1.0; // normalized to 15 a-s per second
-                              // 1.0 means 15 a-s/sec,
-                              // 0.5 means 7.5 a-s/sec, etc.
+    double guide_speed = 1.0; // a multiple of the sidereal rate
 
     if (calDetails.raGuideSpeed != -1.0)
     {
-        // raGuideSpeed is stored in a-s per hour.
-        // We want to normalize relative to the sidereal 15 a-s per second.
-        guide_speed = 3600.0 * calDetails.raGuideSpeed / 15.0; // normalize!
+        guide_speed = image_scale::SiderealRateFromGuideSpeed(calDetails.raGuideSpeed); // degrees per second
     }
 
     // the guide rate here is normalized to seconds and adjusted for the speed

@@ -9,7 +9,8 @@
 //     Complete;
 //   - every guide pulse the frame scheduled is applied to the SimMount
 //     before the next frame is observed, as the worker thread runs the
-//     scheduled move before the next exposure.
+//     scheduled move before the next exposure. Then the sim's clock runs on by
+//     the exposures to the next frame the star is found on (SimMount::NextFrame).
 // A frame that schedules no move is allowed (the DEC_NONE frame).
 //
 // The implementation (Run) is the frozen legacy twin (legacy/legacy_twin.h)
@@ -64,6 +65,7 @@ enum class Fail
     BacklashClearingFailed,
     DecDidNotMove,
     DecModeChanged, // the extracted run only (#148)
+    PulsesFailed, // the extracted run only (#349)
     Other
 };
 
@@ -86,6 +88,7 @@ struct Settings
 struct Measured
 {
     double xAngle = 0., xRate = 0., yAngle = 0., yRate = 0.;
+    double yAngleRaDriftKept = 0.; // the extracted run's only
     Parity raParity = Parity::Unknown;
     Parity decParity = Parity::Unknown;
     std::vector<std::pair<double, double>> raSteps, decSteps;
@@ -196,6 +199,8 @@ inline Fail ClassifyFailure(const std::string& msg)
         return Fail::Cleared;
     if (msg.rfind("Calibration failed: the Dec guide mode was changed", 0) == 0)
         return Fail::DecModeChanged;
+    if (msg.rfind("Calibration failed: the mount's guide pulses keep failing", 0) == 0)
+        return Fail::PulsesFailed;
     return Fail::Other;
 }
 
@@ -215,6 +220,7 @@ CalOutcome RunCalibration(SimMount& sim, Settings settings, int maxFrames = 2000
     {
         if (hook)
             hook(frame, settings, sim, run);
+        sim.NextFrame();
 
         size_t before = run.Events().size();
         FrameReport r = run.OnFrame(sim.Observe(), settings);

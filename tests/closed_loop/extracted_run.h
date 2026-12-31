@@ -32,7 +32,12 @@ public:
     // readDeclination false: the Dec read at Begin fails (UNKNOWN_DECLINATION), so
     // the run keeps the step for every leg, as the code before #141 did. The Dec
     // the completion stores is still the mount's.
-    explicit ExtractedRun(SimMount& sim, bool readDeclination = true) : m_sim(sim), m_readDeclination(readDeclination) { }
+    // clockRuns false: every frame has the same time, so the run cannot fit the star's drift and keeps the first and
+    // last point of each leg, as the code before #349 did.
+    explicit ExtractedRun(SimMount& sim, bool readDeclination = true, bool clockRuns = true)
+        : m_sim(sim), m_readDeclination(readDeclination), m_clockRuns(clockRuns)
+    {
+    }
     ExtractedRun(const ExtractedRun&) = delete;
     ExtractedRun& operator=(const ExtractedRun&) = delete;
 
@@ -60,6 +65,7 @@ private:
 
     SimMount& m_sim;
     bool m_readDeclination;
+    bool m_clockRuns;
     calibration_run::CalibrationRun m_run;
     std::vector<Event> m_events;
     int m_frame = -1; // the frame being recorded, -1 for Begin/Clear

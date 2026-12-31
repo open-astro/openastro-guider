@@ -47,6 +47,11 @@ Larger sensors and denser fields (#99):
         Add a star fixed on the sensor that does not move with the field (for the
         "latched onto another star" case); clear=true removes them all.
 
+The region the camera reads out (#347): startx, starty, numx and numy (binned pixels; the fake only bins 1x1) are
+set with PUT and stay set until they are changed, across exposures and connections, as on a real camera. A frame is
+the region as it was at its startexposure, in JSON and in ImageBytes; a startexposure with a region that is empty or
+not inside the sensor answers InvalidValue (1025). At start, and after /fake/size, it is the whole sensor.
+
 A camera readout (#120, the guider's ImageReady poll backoff):
 
     --readout-ms N     imageready reads false until N ms after the exposure is due
@@ -58,7 +63,8 @@ A camera readout (#120, the guider's ImageReady poll backoff):
 Error injection (for the guider's capture-error handling, #103) goes through a
 small control endpoint and is off until used, so the default behaviour is unchanged:
 
-    PUT /fake/inject   call=<binx|biny|gain|startexposure|imageready|imagearray|cameraxsize|abortexposure>
+    PUT /fake/inject   call=<binx|biny|startx|starty|numx|numy|gain|startexposure|imageready|imagearray|
+                             cameraxsize|abortexposure>
                        &error=<Alpaca ErrorNumber, e.g. 1031 or 1280>&count=<N, default 1>
                        [&message=<ErrorMessage>][&format=<json|imagebytes>][&http=<status>]
         The next N calls of that camera endpoint answer with the Alpaca error
@@ -74,8 +80,8 @@ small control endpoint and is off until used, so the default behaviour is unchan
                        [&error=<ErrorNumber>][&delay_ms=<N>][&connect_delay_ms=<N>]
                        [&stale_connected=<true|false>]
         device=camera (the default): while unplugged, the camera reads as not
-        connected, a Connected=true PUT is refused with 1031, and binx/biny/gain/
-        startexposure/imageready/imagearray answer 1031 (an injection for the call
+        connected, a Connected=true PUT is refused with 1031, and binx/biny/startx/starty/
+        numx/numy/gain/startexposure/imageready/imagearray answer 1031 (an injection for the call
         still wins). stale_connected=true (camera only, default false): a
         Connected=true PUT succeeds and the camera then reads as connected, its
         connect-time reads (cameraxsize, binx, ...) answer, while startexposure,
@@ -96,6 +102,9 @@ small control endpoint and is off until used, so the default behaviour is unchan
         endpoint (a kill that lands while the guider waits on it, #211). count=N
         stalls only the next N requests it applies to, then clears itself (one hung
         request, #142 T2g); without it the stall stays until cleared.
+    PUT /fake/pulse_tail  ms=<N>
+        IsPulseGuiding stays true until N ms after the end of each later pulse, which moves
+        the star as usual (a mount that reports its pulses done late, #349); ms=0 clears it.
     GET /fake/requests[?clear=1]
         The requests each device received since the last clear, per endpoint, as
         {"camera": {"GET imageready": n, ...}, "telescope": {"PUT pulseguide": n, ...}};
@@ -161,6 +170,12 @@ rightascension|siderealtime|sideofpier|slewing|ispulseguiding|guideratedeclinati
 answers the next N requests for that telescope property with the Alpaca error (the error, count, message
 and http parameters as for the camera). An injected pulseguide error does not move the mount.
 
+Rotator (#346): an Alpaca rotator at device 0, not listed by configureddevices.
+
+    PUT /fake/rotator [mechanical=<deg>][&position=<deg>][&no_mechanical=<true|false>]
+        mechanical turns it (position follows, the star field does not); position syncs it, which leaves
+        mechanicalposition; no_mechanical answers mechanicalposition with NotImplemented (0x400).
+
 Mount and sky physics (#142, the daemon e2e calibration, dither and clouds scenarios). Every option is off
 by default, and with none given the frames, pulses and readings are exactly what they were before:
 
@@ -207,6 +222,9 @@ by default, and with none given the frames, pulses and readings are exactly what
         low SNR or low mass). A thin cloud is findable: at F=1000 that star peaks at 40 ADU and the
         guider still finds it on about a third of the frames at SNR 9-12, which only its
         mass-change check rejects.
+    PUT /fake/dec_stick   ms=<N>
+        The Dec axis sticks: the next N ms of Dec pulse do not move the field, in either direction, on top of
+        what is left of the backlash. A reversal starts over with --dec-backlash-ms, which must be on.
     GET /fake/truth
         What the guider should measure, as JSON: the true xAngle and yAngle (deg, -180..180, the pier
         flip included), ra_rate_px_per_ms and dec_rate_px_per_ms (the RA rate at the telescope's current
@@ -292,11 +310,13 @@ SLEW_SECONDS = 0.0
 SLEW_ROTATES = False
 SLEW_SMEAR = 0.0
 RA0 = scope["ra"]
+rotator = {"connected": False, "mechanical": 100.0, "sync_offset": 0.0, "no_mechanical": False}
 # the slew in progress or last finished: monotonic start/end, RA from/to
 slew = {"t0": 0.0, "t1": 0.0, "ra0": 0.0, "ra1": 0.0}
 # the last startexposure: monotonic start and Duration (s), and the imageready
 # polls since (logged once it reads true with --readout-ms)
-exposure = {"t0": 0.0, "dur": 0.0, "polls": 0, "logged": False}
+# region: the (x, y, w, h) the camera read out for it, None for the whole sensor
+exposure = {"t0": 0.0, "dur": 0.0, "polls": 0, "logged": False, "region": None}
 # PUT /fake/exposures timed=true, and what GET /fake/exposures reports
 exposure_log = {"timed": False, "started": 0, "aborted": 0, "running": False, "light": True}
 # --readout-ms: imageready reads false until this long after the exposure is due
@@ -315,7 +335,8 @@ shift = {"x": 0.0, "y": 0.0}
 decoys = []
 
 # Error injection (see the module docstring): call -> {"error", "message", "count", "format"}
-INJECTABLE_CALLS = ("binx", "biny", "gain", "startexposure", "imageready", "imagearray", "cameraxsize",
+REGION_CALLS = {"startx": "StartX", "starty": "StartY", "numx": "NumX", "numy": "NumY"}  # endpoint -> PUT parameter
+INJECTABLE_CALLS = ("binx", "biny", *REGION_CALLS, "gain", "startexposure", "imageready", "imagearray", "cameraxsize",
                     "abortexposure")
 injections = {}
 # telescope faults: PUT /fake/inject with device=telescope
@@ -331,6 +352,7 @@ scope_unplugged = {"on": False, "error": 1280, "delay_ms": 0, "connect_delay_ms"
 STALE_FAILING_CALLS = ("startexposure", "imageready", "imagearray")
 stall_ms = {"camera": 0, "telescope": 0}
 stall_call = {"camera": "", "telescope": ""}  # "": every endpoint of the device
+pulse_tail = {"ms": 0, "until": 0.0}  # /fake/pulse_tail, and when IsPulseGuiding clears (time.monotonic)
 stall_count = {"camera": 0, "telescope": 0}  # 0: every request until cleared; N: the next N requests only
 # GET /fake/requests: device -> "<METHOD> <endpoint>" -> requests since the last clear
 requests = {"camera": collections.Counter(), "telescope": collections.Counter(), "filterwheel": collections.Counter(),
@@ -567,8 +589,27 @@ def set_size(w, h):
     """PUT /fake/size: the sensor size from the next frame on. Guarded by state_lock."""
     global W, H, _frame, _background
     W, H = max(16, w), max(16, h)
-    PROPS.update(cameraxsize=W, cameraysize=H, numx=W, numy=H)
+    PROPS.update(cameraxsize=W, cameraysize=H, startx=0, starty=0, numx=W, numy=H)
+    exposure["region"] = None
     _frame = _background = None
+
+
+def region_now():
+    """The region the camera is set to, (x, y, w, h), or None when it is not inside the sensor. Guarded by
+    state_lock."""
+    x, y, w, h = (PROPS[call] for call in REGION_CALLS)
+    return (x, y, w, h) if x >= 0 and y >= 0 and w > 0 and h > 0 and x + w <= W and y + h <= H else None
+
+
+def read_out():
+    """The frame of the last exposure ([y][x] array): the star field, cut to the exposure's region."""
+    with state_lock:
+        region = exposure["region"]
+    img = star_field()
+    if region is None:
+        return img
+    x, y, w, h = region
+    return img[y:y + h, x:x + w]
 
 
 def imagebytes_frame(img):
@@ -622,7 +663,6 @@ SCOPE_PROPS = {
     "canpulseguide": True,
     "canslew": True,
     "canslewasync": True,
-    "ispulseguiding": False,
     "slewing": False,
     "guideratedeclination": GUIDE_RATE_DEG_S,
     "guideraterightascension": GUIDE_RATE_DEG_S,
@@ -648,6 +688,8 @@ def apply_pulse(direction, duration_ms):
     times cos(Dec) with --cos-dec, Dec less the backlash a reversal has to take up."""
     with state_lock:
         pulses.append({"direction": direction, "duration": duration_ms})
+        if pulse_tail["ms"] > 0:
+            pulse_tail["until"] = time.monotonic() + (duration_ms + pulse_tail["ms"]) / 1000.0
         moving_ms = duration_ms
         if direction in (0, 1) and DEC_BACKLASH_MS > 0.0:
             north = direction == 0
@@ -709,6 +751,9 @@ def update_pier_side(ra_hours):
     pier.update(base_x=bx, base_y=by, side=side, flipped=not pier["flipped"])
     scope["ra_px"] = scope["dec_px"] = 0.0
     print(f"fake-alpaca: meridian flip, sideofpier {side}", flush=True)
+
+
+ROTATOR_PATH = "/api/v1/rotator/0/"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -823,11 +868,14 @@ class Handler(BaseHTTPRequestHandler):
                     stall_ms[device] = 0
                     stall_call[device] = ""
                     stall_count[device] = 0
+                pulse_tail["ms"] = 0
                 hold["frames"] = 0
                 hold["held"] = False
                 clouds.update(frames=0)
                 decoys.clear()
                 SCOPE_PROPS["guideraterightascension"] = SCOPE_PROPS["guideratedeclination"] = GUIDE_RATE_DEG_S
+            elif method == "PUT" and name == "/fake/dec_stick":
+                backlash["slack_ms"] += max(0.0, float(params.get("ms", "0")))
             elif method == "PUT" and name == "/fake/gear":
                 gear.update(connected=params.get("connected", str(gear["connected"])).lower() == "true",
                             position=int(params.get("position", gear["position"])),
@@ -874,8 +922,16 @@ class Handler(BaseHTTPRequestHandler):
                 stall_ms[device] = max(0, int(params.get("ms", "0")))
                 stall_call[device] = params.get("call", "")
                 stall_count[device] = max(0, int(params.get("count", "0")))
+            elif method == "PUT" and name == "/fake/pulse_tail":
+                pulse_tail["ms"] = max(0, int(params.get("ms", "0")))
             elif method == "PUT" and name == "/fake/size":
                 set_size(int(params.get("w", W)), int(params.get("h", H)))
+            elif method == "PUT" and name == "/fake/rotator":
+                rotator["mechanical"] = float(params.get("mechanical", rotator["mechanical"]))
+                if "position" in params:
+                    rotator["sync_offset"] = float(params["position"]) - rotator["mechanical"]
+                if "no_mechanical" in params:
+                    rotator["no_mechanical"] = params["no_mechanical"].lower() == "true"
             elif method == "PUT" and name == "/fake/hold":
                 hold["frames"] = max(0, int(params.get("frames", "0")))
                 if hold["frames"] == 0:
@@ -903,6 +959,16 @@ class Handler(BaseHTTPRequestHandler):
     def scope_prop_name(self):
         m = re.match(r"^/api/v1/telescope/0/(\w+)", self.path)
         return m.group(1) if m else None
+
+    def rotator_get(self, prop):
+        """Answer a GET of the rotator's prop."""
+        with state_lock:
+            rot = dict(rotator)
+        if prop == "mechanicalposition" and rot["no_mechanical"]:
+            return self.reply_error(0x400, "mechanicalposition is not implemented")
+        return self.reply({"connected": rot["connected"], "name": "FakeRotator", "reverse": False,
+                           "mechanicalposition": rot["mechanical"],
+                           "position": (rot["mechanical"] + rot["sync_offset"]) % 360.0}.get(prop, 0))
 
     def reply_gear(self):
         """A request to the --imaging-gear devices; False when it is not one."""
@@ -954,6 +1020,8 @@ class Handler(BaseHTTPRequestHandler):
                 {"DeviceName": SCOPE_PROPS["name"], "DeviceType": "Telescope", "DeviceNumber": 0,
                  "UniqueID": "fake-telescope-0"},
             ])
+        if self.path.startswith(ROTATOR_PATH):
+            return self.rotator_get(self.path[len(ROTATOR_PATH):].partition("?")[0])
         if self.reply_gear():
             return None
         sprop = self.scope_prop_name()
@@ -970,6 +1038,9 @@ class Handler(BaseHTTPRequestHandler):
             if sprop == "rightascension":
                 with state_lock:
                     return self.reply(ra_at(time.monotonic()))
+            if sprop == "ispulseguiding":
+                with state_lock:
+                    return self.reply(time.monotonic() < pulse_tail["until"])
             if sprop == "slewing":
                 with state_lock:
                     return self.reply(slewing_now())
@@ -1008,7 +1079,7 @@ class Handler(BaseHTTPRequestHandler):
         if prop == "imagearray":
             if self.injected("imagearray"):
                 return None
-            img = star_field()
+            img = read_out()
             if IMAGEBYTES and "application/imagebytes" in (self.headers.get("Accept") or ""):
                 return self.send_body(imagebytes_frame(img), "application/imagebytes")
             # Alpaca imagearray is [x][y] (column-major)
@@ -1029,6 +1100,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.reply_gear():
             return None
 
+        if self.path.startswith(ROTATOR_PATH + "connected"):
+            with state_lock:
+                rotator["connected"] = "true" in body.lower()
+            return self.reply(None)
         sprop = self.scope_prop_name()
         if sprop is not None:
             self.stall("telescope", sprop)
@@ -1094,10 +1169,15 @@ class Handler(BaseHTTPRequestHandler):
         elif prop == "startexposure":
             params = dict(p.split("=", 1) for p in body.split("&") if "=" in p)
             with state_lock:
+                region = region_now()
+            if region is None:
+                return self.reply_error(1025, "the region (StartX, StartY, NumX, NumY) is not inside the sensor")
+            with state_lock:
                 state["imageready"] = True
                 exposure_log.update(started=exposure_log["started"] + 1, running=True,
                                     light=params.get("Light", "true").lower() == "true")
-                exposure.update(t0=time.monotonic(), dur=float(params.get("Duration", 0) or 0), polls=0, logged=False)
+                exposure.update(t0=time.monotonic(), dur=float(params.get("Duration", 0) or 0), polls=0, logged=False,
+                                region=region)
                 advance_sim(exposure["dur"])
                 hold["held"] = hold["frames"] > 0
                 if hold["held"]:
@@ -1107,6 +1187,9 @@ class Handler(BaseHTTPRequestHandler):
             with state_lock:
                 state["imageready"] = False
                 exposure_log.update(aborted=exposure_log["aborted"] + 1, running=False)
+        elif prop in REGION_CALLS:
+            with state_lock:
+                PROPS[prop] = int(parse_qs(body)[REGION_CALLS[prop]][0])
         elif prop == "gain":
             m = re.search(r"(?:^|&)Gain=(-?\d+)", body)
             if m:

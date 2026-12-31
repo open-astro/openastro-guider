@@ -71,6 +71,9 @@ class Scope : public Mount
     // Calibration variables
     int m_calibrationDistance;
     calibration_run::CalibrationRun m_calRun; // the calibration in progress (#142)
+    // whether the mount refused the last pulse, manual ones aside: the calibration sends such a pulse again (#349).
+    // atomic: MoveAxis sets it on the worker thread
+    std::atomic<bool> m_lastPulseRefused { false };
 
     Calibration m_calibration;
     CalibrationDetails m_calibrationDetails;
@@ -131,7 +134,7 @@ public:
     bool BeginCalibration(const PHD_Point& currentLocation) override;
     bool UpdateCalibrationState(const PHD_Point& currentLocation) override;
 
-    static const double DEC_COMP_LIMIT; // declination compensation limit
+    static const double DEC_COMP_LIMIT; // the highest calibration declination that is compensated for
     static const double DEFAULT_MOUNT_GUIDE_SPEED; // Presumptive mount guide speed if no usable mount connection
     void EnableDecCompensation(bool enable);
     bool DecCompensationEnabled() const override;
@@ -175,7 +178,9 @@ private:
 
     // these MUST be supplied by a subclass
 private:
-    virtual MOVE_RESULT Guide(GUIDE_DIRECTION direction, int durationMs) = 0;
+    // *refused: whether the mount certainly did not take the pulse. A move can fail without that: a pulse that ran on
+    // past its end, or whose reply was lost, has or may have moved the mount.
+    virtual MOVE_RESULT Guide(GUIDE_DIRECTION direction, int durationMs, bool *refused) = 0;
 };
 
 inline bool Scope::IsStopGuidingWhenSlewingEnabled() const

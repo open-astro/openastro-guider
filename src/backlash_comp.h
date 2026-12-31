@@ -36,7 +36,7 @@
 #ifndef BACKLASH_COMP_H_INCLUDED
 #define BACKLASH_COMP_H_INCLUDED
 
-#include "guiding_stats.h"
+#include "backlash_measure.h"
 #include "monotonic_timers.h"
 
 class Scope;
@@ -63,25 +63,23 @@ class BacklashTool
     int m_acceptedMoves = 0;
     double m_lastClearRslt = 0.;
     double m_lastDecGuideRate;
-    double m_backlashResultPx; // units of pixels
     double m_cumClearingDistance;
     bool m_backlashExemption;
-    int m_backlashResultMs;
+    backlash_measure::Measurement m_msmt;
+    int m_trialMsLeft = 0; // of the trial correction, not sent yet
     double m_northRate = 0.;
     PHD_Point m_lastMountLocation;
     PHD_Point m_startingPoint;
     PHD_Point m_markerPoint;
-    PHD_Point m_endSouth;
     wxString m_lastStatus; // Translated for UI
     wxString m_lastStatusDebug; // Always English for debug log
     Scope *m_scope;
     std::vector<double> m_northBLSteps;
     std::vector<double> m_southBLSteps;
     double m_driftPerSec = 0.;
-    AxisStats m_northStats;
-    // the north moves' length, which scales the drift correction (monotonic_timers.cpp, #235)
+    double m_northDriftPx = 0.; // during the north moves
+    // runs from the first north move, and scales the drift correction (monotonic_timers.cpp, #235)
     monotonic_timers::RunTimer m_msmtTimer;
-    int64_t m_msmtElapsedMs = 0;
     double GetLastDecGuideRate();
 
 public:
@@ -105,21 +103,13 @@ public:
         BACKLASH_EXEMPTION_DISTANCE = 40,
         MAX_CLEARING_STEPS = 100,
         NORTH_PULSE_SIZE = 500,
-        MAX_NORTH_PULSES = 8000,
         TRIAL_TOLERANCE_AS = 2 // arc-secs
     };
 
-    enum MeasurementResults
-    {
-        MEASUREMENT_TOO_FEW_NORTH,
-        MEASUREMENT_TOO_FEW_SOUTH,
-        MEASUREMENT_BL_NOT_CLEARED,
-        MEASUREMENT_SANITY,
-        MEASUREMENT_VALID
-    } m_Rslt = MEASUREMENT_TOO_FEW_NORTH;
-
 private:
-    MeasurementResults ComputeBacklashPx(double *bltPx, int *bltMs, double *northRate);
+    double DriftPxSinceNorthStart() const;
+    void MeasureFromLegs();
+    void CheckTrial(double decLocation);
 
 public:
     BacklashTool();
@@ -129,11 +119,9 @@ public:
     void DecMeasurementStep(const PHD_Point& currentLoc);
     void CleanUp();
     BLT_STATE GetBltState() const { return m_bltState; }
-    MeasurementResults GetMeasurementQuality() const { return m_Rslt; }
+    // final once the state is BLT_STATE_COMPLETED
+    const backlash_measure::Measurement& GetMeasurement() const { return m_msmt; }
     int GetBLTMsmtPulseSize() const { return m_pulseWidth; }
-    double GetBacklashResultPx() const { return m_backlashResultPx; }
-    int GetBacklashResultMs() const { return m_backlashResultMs; }
-    void GetBacklashSigma(double *SigmaPx, double *SigmaMs);
     bool GetBacklashExempted() const { return m_backlashExemption; }
     const wxString& GetLastStatus() const { return m_lastStatus; }
     void SetBacklashPulse(int amt);

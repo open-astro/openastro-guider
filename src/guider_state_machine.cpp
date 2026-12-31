@@ -148,8 +148,9 @@ void SetState(Host& host, GUIDER_STATE newState)
     case STATE_GUIDING:
         host.Do(Action::EnterGuiding);
 
-        // #255: the adjustment clears the calibration when the image scale changed (HandleImageScaleChange), after
-        // the calibrating states decided there was nothing to calibrate; calibrate now instead of guiding uncalibrated
+        // #255: the adjustment clears the calibration when the image scale changed (HandleImageScaleChange) or when it
+        // is not known how the rotator turned the camera (RotatorAction::TurnUnknown, #346), after the calibrating
+        // states decided there was nothing to calibrate; calibrate now instead of guiding uncalibrated
         if (!host.PrimaryCalibrated() || (host.SecondaryConnected() && !host.SecondaryCalibrated()))
         {
             host.Log("calibration cleared on guiding start, calibrating\n");

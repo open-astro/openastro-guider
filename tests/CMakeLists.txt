@@ -215,7 +215,7 @@ add_test(NAME test_guide_algorithm_lowpass COMMAND test_guide_algorithm_lowpass)
 ############################################################################
 # test_calibration_transform  --  links the REAL production
 # calibration_transform.cpp, the camera<->mount coordinate transforms
-# extracted from Mount. No wx coupling. Verifies the rotation/skew math via
+# extracted from Mount. No wx coupling. Verifies the rotation via
 # round-trip, length-preservation, known-rotation and sign-flip invariants.
 # test_dec_compensation.cpp: what entering Guiding does with the RA rate for
 # the Dec now, compensate, alert or nothing (#157).
@@ -236,17 +236,21 @@ add_test(NAME test_calibration_transform COMMAND test_calibration_transform)
 # LoadCalibrationDetails), calibration_adjust.cpp (what entering Guiding does
 # to the calibration: Dec compensation, the meridian flip, the rotator and
 # the binning rescale, from Mount::AdjustCalibrationForScopePointing and
-# FlipCalibration) and calibration_sanity.cpp (Scope::SanityCheckCalibration's
+# FlipCalibration), rotator_angle.cpp (which rotator angle is read, #346, over
+# alpaca_errors.cpp) and calibration_sanity.cpp (Scope::SanityCheckCalibration's
 # advisory checks) (#142). std-only.
 ############################################################################
 add_executable(test_calibration_adapt
   ${PHD_TESTS_DIR}/calibration/test_calibration_codec.cpp
   ${PHD_TESTS_DIR}/calibration/test_calibration_adjust.cpp
   ${PHD_TESTS_DIR}/calibration/test_calibration_sanity.cpp
+  ${PHD_TESTS_DIR}/calibration/test_rotator_angle.cpp
   ${phd_src_dir}/calibration_codec.cpp
   ${phd_src_dir}/calibration_adjust.cpp
   ${phd_src_dir}/calibration_sanity.cpp
   ${phd_src_dir}/calibration_transform.cpp
+  ${phd_src_dir}/alpaca_errors.cpp
+  ${phd_src_dir}/rotator_angle.cpp
 )
 target_link_libraries(test_calibration_adapt PRIVATE phd_test_common)
 set_property(TARGET test_calibration_adapt PROPERTY FOLDER "Unit tests")
@@ -336,6 +340,29 @@ set_property(TARGET test_rect_math PROPERTY FOLDER "Unit tests")
 add_test(NAME test_rect_math COMMAND test_rect_math)
 
 ############################################################################
+# test_bin_pixels  --  bin_pixels.h's software binning against a direct
+# calculation, at sizes that do and do not divide evenly (#356). Header only.
+############################################################################
+add_executable(test_bin_pixels
+  ${PHD_TESTS_DIR}/image/test_bin_pixels.cpp
+)
+target_link_libraries(test_bin_pixels PRIVATE phd_test_common)
+set_property(TARGET test_bin_pixels PROPERTY FOLDER "Unit tests")
+add_test(NAME test_bin_pixels COMMAND test_bin_pixels)
+
+############################################################################
+# test_bad_pixels  --  bad_pixels.cpp: the hot and cold pixels a defect map is
+# chosen from, many with the same value (#351). std-only.
+############################################################################
+add_executable(test_bad_pixels
+  ${PHD_TESTS_DIR}/image/test_bad_pixels.cpp
+  ${phd_src_dir}/bad_pixels.cpp
+)
+target_link_libraries(test_bad_pixels PRIVATE phd_test_common)
+set_property(TARGET test_bad_pixels PROPERTY FOLDER "Unit tests")
+add_test(NAME test_bad_pixels COMMAND test_bad_pixels)
+
+############################################################################
 # test_imaging_gear  --  imaging_gear.cpp / imaging_gear_poller.cpp: the
 # imaging-train guide log lines (design/IMAGING_GEAR_LOG.md), pixel scale,
 # unknown values, Alpaca device selection, and the background poller
@@ -413,6 +440,20 @@ add_executable(test_alpaca_poll
 target_link_libraries(test_alpaca_poll PRIVATE phd_test_common)
 set_property(TARGET test_alpaca_poll PROPERTY FOLDER "Unit tests")
 add_test(NAME test_alpaca_poll COMMAND test_alpaca_poll)
+
+############################################################################
+# test_alpaca_frame  --  alpaca_frame.cpp: where the pixels of a picture an
+# Alpaca camera sent go in the frame (#347), and the [x][y] order of a JSON
+# ImageArray (#356), read with json_parser.cpp. std-only.
+############################################################################
+add_executable(test_alpaca_frame
+  ${PHD_TESTS_DIR}/camera/test_alpaca_frame.cpp
+  ${phd_src_dir}/alpaca_frame.cpp
+  ${phd_src_dir}/json_parser.cpp
+)
+target_link_libraries(test_alpaca_frame PRIVATE phd_test_common)
+set_property(TARGET test_alpaca_frame PROPERTY FOLDER "Unit tests")
+add_test(NAME test_alpaca_frame COMMAND test_alpaca_frame)
 
 ############################################################################
 # test_exposure_abort  --  exposure_abort.cpp: how a running exposure ends
@@ -531,6 +572,7 @@ add_test(NAME test_log_limits COMMAND test_log_limits)
 ############################################################################
 add_executable(test_guide_rate_probe
   ${PHD_TESTS_DIR}/equipment/test_guide_rate_probe.cpp
+  ${phd_src_dir}/alpaca_errors.cpp
   ${phd_src_dir}/guide_rate_probe.cpp
 )
 target_link_libraries(test_guide_rate_probe PRIVATE phd_test_common)
@@ -804,6 +846,19 @@ set_property(TARGET test_monotonic_timers PROPERTY FOLDER "Unit tests")
 add_test(NAME test_monotonic_timers COMMAND test_monotonic_timers)
 
 ############################################################################
+# test_backlash_measure  --  backlash_measure.cpp: the arithmetic of the Dec
+# backlash measurement (#350), on a simulated mount with a known backlash,
+# drift, position noise and uneven steps. std-only.
+############################################################################
+add_executable(test_backlash_measure
+  ${PHD_TESTS_DIR}/guiding/test_backlash_measure.cpp
+  ${phd_src_dir}/backlash_measure.cpp
+)
+target_link_libraries(test_backlash_measure PRIVATE phd_test_common)
+set_property(TARGET test_backlash_measure PROPERTY FOLDER "Unit tests")
+add_test(NAME test_backlash_measure COMMAND test_backlash_measure)
+
+############################################################################
 # no_wall_clock_timers  --  no wait or duration in src is timed with
 # wxStopWatch, wxGetLocalTimeMillis or wxTimer: they follow the wall clock, and
 # a step of it froze guiding, dropped the camera or stopped the connect retry
@@ -874,17 +929,25 @@ add_test(NAME test_frame_reject COMMAND test_frame_reject)
 # compiled against mechanical wx stand-ins); a differential test compares
 # the two effect by effect over a scenario matrix and 5000 seeded scenarios.
 # test_high_dec_calibration.cpp: the RA step sized for the Dec (#141).
+# test_calibration_fit.cpp and test_calibration_drift.cpp: star drift, lost
+# frames, refused pulses, lost replies and RA backlash (#349).
 ############################################################################
 add_executable(test_closed_loop_calibration
   ${PHD_TESTS_DIR}/closed_loop/test_closed_loop_calibration.cpp
   ${PHD_TESTS_DIR}/closed_loop/test_calibration_run_parity.cpp
   ${PHD_TESTS_DIR}/closed_loop/test_high_dec_calibration.cpp
+  ${PHD_TESTS_DIR}/closed_loop/test_calibration_fit.cpp
+  ${PHD_TESTS_DIR}/closed_loop/test_calibration_drift.cpp
   ${PHD_TESTS_DIR}/closed_loop/sim_mount.cpp
   ${PHD_TESTS_DIR}/closed_loop/extracted_run.cpp
   ${PHD_TESTS_DIR}/closed_loop/legacy/legacy_twin.cpp
   ${PHD_TESTS_DIR}/closed_loop/legacy/scope_calibration_legacy.cpp
+  ${phd_src_dir}/alpaca_errors.cpp
+  ${phd_src_dir}/calibration_fit.cpp
   ${phd_src_dir}/calibration_run.cpp
+  ${phd_src_dir}/calibration_sanity.cpp
   ${phd_src_dir}/calibration_transform.cpp
+  ${phd_src_dir}/json_parser.cpp
 )
 target_link_libraries(test_closed_loop_calibration PRIVATE phd_test_common)
 set_property(TARGET test_closed_loop_calibration PROPERTY FOLDER "Unit tests")

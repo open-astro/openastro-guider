@@ -702,6 +702,10 @@ TEST(CalibrationRunDecMode, NoneToAutoNorthOrSouthAtTheCompleteFrameFailsOnce)
     }
 }
 
+// The fewest pulses fast recenter comes back East in: the run spreads them for its drift fit (#349)
+template<class Run>
+constexpr int kMinEastPulses = std::is_same<Run, LegacyTwinRun>::value ? 1 : calibration_run::MIN_EAST_PULSES;
+
 TYPED_TEST(Calibration, EastAndSouthRecenterSendBackWhatWestAndNorthSent)
 {
     struct Case
@@ -712,8 +716,8 @@ TYPED_TEST(Calibration, EastAndSouthRecenterSendBackWhatWestAndNorthSent)
         int maxDecMs;
     };
     const Case cases[] = {
-        { true, 15, 2500, 2500 }, // floor(15 / xRate) = 3867, clamped to 2500
-        { true, 15, 10000, 10000 }, // 3867 East, floor(0.8 * 15 / yRate) = 3094 South
+        { true, 15, 2500, 2500 }, // floor(15 / xRate) = 3867, clamped to 2500; a quarter of the leg in the run
+        { true, 15, 10000, 10000 }, // 3867 East (a quarter of the leg in the run), floor(0.8 * 15 / yRate) = 3094 South
         { true, 1, 2500, 2500 }, // 257 ms is under the step: one step a pulse
         { false, 15, 2500, 2500 },
     };
@@ -736,7 +740,9 @@ TYPED_TEST(Calibration, EastAndSouthRecenterSendBackWhatWestAndNorthSent)
         int southPulse = kStepMs;
         if (tc.fast)
         {
-            eastPulse = std::max(std::min((int) floor((double) tc.maxMovePx / m.xRate), tc.maxRaMs), kStepMs);
+            eastPulse = std::max(std::min({ (int) floor((double) tc.maxMovePx / m.xRate), tc.maxRaMs,
+                                            DIV_ROUND_UP(m.raStepCount * kStepMs, kMinEastPulses<TypeParam>) }),
+                                 kStepMs);
             southPulse = std::max(std::min((int) floor(0.8 * (double) tc.maxMovePx / m.yRate), tc.maxDecMs), kStepMs);
         }
         std::vector<int> east = o.Moves(Dir::East);
@@ -979,18 +985,19 @@ TYPED_TEST(Calibration, AssumeOrthogonalSnapsYAngleToTheNearerRightAngle)
         CalOutcome o = RunCalibration<TypeParam>(sim, s);
         ASSERT_EQ(o.outcome, Outcome::Complete);
         const Measured& m = o.measured;
+        // the part of the North leg square to RA; the twin took the whole leg unless it assumed square axes (#349)
+        const bool squareRate = assume || !std::is_same_v<TypeParam, LegacyTwinRun>;
+        EXPECT_NEAR(m.yRate, squareRate ? kRate * std::cos(Radians(10.)) : kRate, 1e-12);
         if (assume)
         {
             // true North is at -50 deg; xAngle + 90 = -60 is nearer than xAngle - 90 = 120
             EXPECT_EQ(m.yAngle, NormAngle(m.xAngle + M_PI / 2.));
             EXPECT_NEAR(Degrees(m.yAngle), -60., 1e-9);
-            EXPECT_NEAR(m.yRate, kRate * std::cos(Radians(10.)), 1e-12);
             EXPECT_TRUE(o.HasDebug("Assuming orthogonal axes"));
         }
         else
         {
             EXPECT_NEAR(Degrees(m.yAngle), -50., 1e-9);
-            EXPECT_NEAR(m.yRate, kRate, 1e-12);
         }
     }
 }

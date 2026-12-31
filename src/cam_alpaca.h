@@ -38,6 +38,7 @@
 
 # include "alpaca_client.h"
 # include "alpaca_errors.h"
+# include "alpaca_frame.h"
 # include "alpaca_gain.h"
 # include "exposure_abort.h"
 
@@ -49,8 +50,7 @@ private:
     long m_port;
     long m_deviceNumber;
     wxSize m_maxSize;
-    wxRect m_roi;
-    bool m_swapAxes;
+    wxRect m_roi; // the region the camera is set to, in binned pixels; empty when it is not known (#347)
     wxByte m_bitsPerPixel;
     wxByte m_curBin;
     double m_driverPixelSize;
@@ -66,7 +66,20 @@ private:
     int m_lastRawGain; // last gain sent to the driver, -1 when unknown
     AlpacaErrors::CaptureFailureTracker m_captureFailures; // 1031 / repeated 1280 / refused -> reconnect (#103, #190)
 
+    // What a capture asked the camera to read out, for InitFrame to place the picture that comes
+    struct Readout
+    {
+        bool subframe; // roi is a subframe, not the full frame
+        wxRect roi;
+        wxSize fullSize;
+        bool fullSizeKnown; // a full frame of this binning has come; otherwise fullSize is an estimate
+        bool regionSet; // the camera's region is roi
+        AlpacaErrors::CallError regionError; // why it is not
+    };
+
     void ClearStatus();
+    bool SetRegion(const wxRect& roi, AlpacaErrors::CallError *callError);
+    bool InitFrame(usImage& img, int width, int height, const Readout& readout, AlpacaFrame::Target *target);
     ExposureAbort::Outcome AbortExposure();
     bool CaptureFailed(const AlpacaErrors::CallError& error, const wxString& alert);
     wxString CaptureReconnectReason(const AlpacaErrors::CallError& error) const;

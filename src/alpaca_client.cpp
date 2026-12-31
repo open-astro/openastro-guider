@@ -62,6 +62,8 @@ std::string BodyForCallError(const std::string& body)
 using CallKind = AlpacaErrors::CallError::Kind;
 
 // alpaca_errors.h is curl-free, so it spells out the code a refused connection gives (#190)
+static_assert(AlpacaErrors::kCurlCouldntResolveHost == CURLE_COULDNT_RESOLVE_HOST,
+              "kCurlCouldntResolveHost is not CURLE_COULDNT_RESOLVE_HOST");
 static_assert(AlpacaErrors::kCurlCouldntConnect == CURLE_COULDNT_CONNECT, "kCurlCouldntConnect is not CURLE_COULDNT_CONNECT");
 // and the code a timed-out call gives (#227)
 static_assert(AlpacaErrors::kCurlOperationTimedOut == CURLE_OPERATION_TIMEDOUT,

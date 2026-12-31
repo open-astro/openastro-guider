@@ -548,11 +548,22 @@ double Mount::yAngle() const
     return norm_angle(m_cal.xAngle - m_yAngleError + M_PI / 2.);
 }
 
-static wxString RotAngleStr(double rotAngle)
+static wxString RotAngleStr(const RotatorAngle& rotAngle)
 {
-    if (rotAngle == Rotator::POSITION_UNKNOWN)
+    switch (rotAngle.kind)
+    {
+    case RotatorAngleKind::None:
         return _("None");
-    return wxString::Format("%.1f", rotAngle);
+    case RotatorAngleKind::ReadFailed:
+        return "Error";
+    case RotatorAngleKind::Sky:
+        return wxString::Format("%.1f(sky)", rotAngle.degrees);
+    case RotatorAngleKind::Mechanical:
+        return wxString::Format("%.1f", rotAngle.degrees);
+    case RotatorAngleKind::MechanicalReversed:
+        return wxString::Format("%.1f(reversed)", rotAngle.degrees);
+    }
+    return wxEmptyString;
 }
 
 // The profile values under a mount's "/<mount class>/calibration/" prefix, for the calibration codec (#142)
@@ -848,9 +859,9 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
  * pixel coordinate into an x and y, and TransformMountCoordinatesToCameraCoordinates
  * does the reverse, converting a mount x and y into pixels coordinates.
  *
- * Note: If a mount's x and y axis are not perfectly perpendicular, the reverse transform
- * will not be able to accurately reverse the forward transform. The amount of inaccuracy
- * depends upon the perpendicular error.
+ * Note: Both take Dec exactly square to RA, whatever angle the calibration measured between
+ * the axes (#348), so the reverse transform is the exact inverse of the forward one. The
+ * measured Dec angle only says which side of RA Dec is on.
  *
  * The mount is calibrated but moving 1 axis, then the other, watching where the mount
  * started and stopped.  Looking at the coordinates of the start and stop point, we
@@ -909,8 +920,9 @@ bool Mount::TransformCameraCoordinatesToMountCoordinates(const PHD_Point& camera
             Debug.Write(wxString::Format("CameraToMount -- cameraTheta (%.2f) - m_xAngle (%.2f) = xAngle (%.2f = %.2f)\n",
                                          r.cameraTheta, m_cal.xAngle, r.xAngle, norm_angle(r.xAngle)));
             Debug.Write(wxString::Format(
-                "CameraToMount -- cameraTheta (%.2f) - (m_xAngle (%.2f) + m_yAngleError (%.2f)) = yAngle (%.2f = %.2f)\n",
-                r.cameraTheta, m_cal.xAngle, m_yAngleError, r.yAngle, norm_angle(r.yAngle)));
+                "CameraToMount -- xAngle (%.2f) - %s = yAngle (%.2f = %.2f), m_yAngleError (%.2f) sets the Dec side only\n",
+                r.xAngle, calibration_transform::DecMirrored(m_yAngleError) ? "pi (Dec mirrored)" : "0", r.yAngle,
+                norm_angle(r.yAngle), m_yAngleError));
             Debug.Write(wxString::Format("CameraToMount -- cameraX=%.2f cameraY=%.2f hyp=%.2f cameraTheta=%.2f mountX=%.2f "
                                          "mountY=%.2f, mountTheta=%.2f\n",
                                          cameraVectorEndpoint.X, cameraVectorEndpoint.Y, r.hyp, r.cameraTheta,
@@ -981,7 +993,7 @@ void Mount::AdjustCalibrationForScopePointing()
 {
     double newDeclination = pPointingSource->GetDeclinationRadians();
     PierSide newPierSide = pPointingSource->SideOfPier();
-    double newRotatorAngle = Rotator::RotatorPosition();
+    RotatorAngle newRotatorAngle = Rotator::RotatorPosition();
     unsigned short binning = pCamera->GetBinning();
 
     Debug.AddLine(wxString::Format(
@@ -997,7 +1009,11 @@ void Mount::AdjustCalibrationForScopePointing()
     in.newDeclination = newDeclination;
     in.newPierSide = newPierSide;
     in.newRotatorAngle = newRotatorAngle;
+    in.rotatorDirectionByHand = Rotator::DirectionByHand();
     in.binning = binning;
+    in.decCompEnabled = DecCompensationEnabled();
+    in.decFlipRequired = CalibrationFlipRequiresDecFlip();
+    in.decCompLimit = Scope::DEC_COMP_LIMIT;
 
     // See if the user has changed mount guide speeds after the last calibration.  If so, raise an alert that can't be avoided
     if (pPointingSource->CanReportPosition())
@@ -1085,8 +1101,7 @@ void Mount::AdjustCalibrationForScopePointing()
         FlipCalibration();
     }
 
-    calibration_adjust::PointingFinish finish = calibration_adjust::FinishPointing(
-        ToRecord(m_cal), newDeclination, newRotatorAngle, DecCompensationEnabled(), Scope::DEC_COMP_LIMIT);
+    calibration_adjust::PointingFinish finish = calibration_adjust::FinishPointing(ToRecord(m_cal), in);
 
     switch (finish.rotator)
     {
@@ -1097,10 +1112,22 @@ void Mount::AdjustCalibrationForScopePointing()
         pFrame->Alert(_("Rotator position has changed, recalibration is needed."));
         m_cal.rotatorAngle = newRotatorAngle;
         break;
+    case calibration_adjust::RotatorAction::ReadFailed:
+        pFrame->Alert(_("The rotator angle could not be read. If the rotator has turned since the last calibration, "
+                        "recalibration is needed."));
+        break;
+    case calibration_adjust::RotatorAction::TurnUnknown:
+        // The guider state machine calibrates before it guides, as after an image scale change (#255)
+        Debug.Write(wxString::Format("Rotator angle %s, the calibration's %s: turn unknown, clearing calibration\n",
+                                     RotAngleStr(newRotatorAngle), RotAngleStr(m_cal.rotatorAngle)));
+        pFrame->Alert(_("The rotator does not tell how the camera has turned since the last calibration. A new calibration "
+                        "is made before guiding starts."));
+        ClearCalibration();
+        return; // no Dec compensation, nor its Alert, for a calibration that is gone
     case calibration_adjust::RotatorAction::Rotate:
     {
-        Debug.Write(wxString::Format("New rotator position %.1f deg, prev = %.1f deg, delta = %.1f deg\n", newRotatorAngle,
-                                     m_cal.rotatorAngle, finish.rotatorDeltaDeg));
+        Debug.Write(wxString::Format("New rotator position %.1f deg, prev = %.1f deg, delta = %.1f deg\n",
+                                     newRotatorAngle.degrees, m_cal.rotatorAngle.degrees, finish.rotatorDeltaDeg));
 
         Calibration cal(m_cal);
         cal.xAngle = finish.xAngle;
@@ -1115,42 +1142,36 @@ void Mount::AdjustCalibrationForScopePointing()
     // compensate RA guide rate for declination if the declination changed and we know both the
     // calibration declination and the current declination.  This must be done after all other adjustments that may
     // update the calibration data in the registry.  The adjusted x_Rate is never persisted
-    // A Dec that moved by no more than a driver's rounding has not changed, and above the Dec comp limit only a move
-    // that changes the RA rate by more than 5% needs a new calibration (#157): calibration_transform::DecideDecComp.
-    bool deccomp = false;
-
-    switch (finish.decComp)
+    // A Dec that moved by no more than a driver's rounding has not changed (#157), and a calibration made far from the
+    // equator is compensated up to the Dec comp limit but still alerts (#357): calibration_transform::DecideDecComp.
+    if (finish.decCompensated)
     {
-    case calibration_transform::DecComp::Alert:
-        // avoid division by zero and gross errors.  If the user didn't calibrate
-        // somewhere near the celestial equator, we don't do this
-        Debug.AddLine("skipping Dec comp: initial calibration too far from equator");
-        pFrame->Alert(_("Calibration was too far from equator, recalibration is needed."));
-        break;
-    case calibration_transform::DecComp::Compensate:
-        if (!finish.decCompensated)
-        {
-            Debug.AddLine("skipping Dec comp: Dec Comp not enabled");
-        }
-        else
-        {
-            // Don't do a full dec comp too close to pole - xRate will become a huge number and will cause problems downstream:
-            // finish.clampedDeclination is held within +-89 deg
-            m_xRate = finish.xRate;
-            deccomp = true;
+        // Don't do a full dec comp too close to pole - xRate will become a huge number and will cause problems downstream:
+        // finish.clampedDeclination is held within +-89 deg
+        m_xRate = finish.xRate;
 
-            Debug.Write(wxString::Format("Dec comp: XRate %.3f -> %.3f for dec %.1f -> dec %.1f\n", m_cal.xRate * 1000.0,
-                                         m_xRate * 1000.0, degrees(m_cal.declination), degrees(finish.clampedDeclination)));
-        }
-        break;
-    case calibration_transform::DecComp::None:
-        if (m_cal.declination != UNKNOWN_DECLINATION && newDeclination != UNKNOWN_DECLINATION &&
-            newDeclination != m_cal.declination)
-            Debug.Write(wxString::Format("skipping Dec comp: dec %.4f -> dec %.4f is not a meaningful change\n",
-                                         degrees(m_cal.declination), degrees(newDeclination)));
-        break;
+        Debug.Write(wxString::Format("Dec comp: XRate %.3f -> %.3f for dec %.1f -> dec %.1f\n", m_cal.xRate * 1000.0,
+                                     m_xRate * 1000.0, degrees(m_cal.declination), degrees(finish.clampedDeclination)));
     }
-    if (!deccomp && m_xRate != m_cal.xRate)
+    else if (finish.decComp.compensate)
+        Debug.AddLine("skipping Dec comp: Dec Comp not enabled");
+    else if (finish.decComp.alert)
+        Debug.AddLine("skipping Dec comp: initial calibration too far from equator");
+    else if (m_cal.declination != UNKNOWN_DECLINATION && newDeclination != UNKNOWN_DECLINATION &&
+             newDeclination != m_cal.declination)
+        Debug.Write(wxString::Format("skipping Dec comp: dec %.4f -> dec %.4f is not a meaningful change\n",
+                                     degrees(m_cal.declination), degrees(newDeclination)));
+
+    if (finish.decComp.alert)
+    {
+        if (finish.decCompensated)
+            pFrame->Alert(_("Calibration was made far from the equator. The RA guide rate has been adjusted for the current "
+                            "declination, but recalibration is recommended."));
+        else
+            pFrame->Alert(_("Calibration was too far from equator, recalibration is needed."));
+    }
+
+    if (!finish.decCompensated && m_xRate != m_cal.xRate)
     {
         Debug.Write(wxString::Format("No dec comp, asserted base xRate %.3f\n", m_cal.xRate * 1000.0));
         m_xRate = m_cal.xRate;

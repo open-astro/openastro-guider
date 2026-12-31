@@ -7,15 +7,12 @@
 
 #include "guide_rate_probe.h"
 
+#include "alpaca_errors.h"
+
 namespace GuideRateProbe
 {
-bool MeansUnsupported(long errorCode)
-{
-    return errorCode == kNotImplemented || errorCode == 400 || errorCode == 404;
-}
-
 bool KeepReading(bool readOk, long errorCode)
 {
-    return readOk || !MeansUnsupported(errorCode);
+    return readOk || !AlpacaErrors::MeansUnsupported(errorCode);
 }
 } // namespace GuideRateProbe

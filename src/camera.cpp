@@ -39,6 +39,7 @@
 #include "camera.h"
 #include "gear_simulator.h"
 #include "alpaca_errors.h"
+#include "bin_pixels.h"
 #include "connect_retry.h"
 #include "gear_selection.h"
 #include "image_scale.h"
@@ -741,14 +742,14 @@ bool GuideCamera::Capture(GuideCamera *camera, usImage& img, const CaptureParams
             camera->DisconnectWithAlert(CAPT_FAIL_MEMORY);
             return true;
         }
-        BinPixels(binnedImage.ImageData, img.ImageData, img.Size, swBinning);
+        BinPixels(binnedImage.ImageData, img.ImageData, img.Size.x, img.Size.y, swBinning);
         img.SwapImageData(binnedImage);
         if (img.BeforeDark)
         {
             // the same pixels, so it is binned the same; without memory for it there is none
             unsigned short *binned = new (std::nothrow) unsigned short[binnedImage.NPixels];
             if (binned)
-                BinPixels(binned, img.BeforeDark, img.Size, swBinning);
+                BinPixels(binned, img.BeforeDark, img.Size.x, img.Size.y, swBinning);
             delete[] img.BeforeDark;
             img.BeforeDark = binned;
         }

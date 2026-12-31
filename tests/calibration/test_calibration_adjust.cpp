@@ -21,15 +21,13 @@ using calibration_codec::GUIDE_PARITY_UNKNOWN;
 using calibration_codec::PIER_SIDE_EAST;
 using calibration_codec::PIER_SIDE_UNKNOWN;
 using calibration_codec::PIER_SIDE_WEST;
-using calibration_codec::ROTATOR_POSITION_UNKNOWN;
 using calibration_codec::UNKNOWN_DEC;
-using calibration_transform::DecComp;
 
 namespace
 {
 
 // Scope::DEC_COMP_LIMIT, spelled as scope.cpp spells it
-const double DEC_COMP_LIMIT = M_PI / 2.0 * 2.0 / 3.0;
+const double DEC_COMP_LIMIT = 85.0 * M_PI / 180.0;
 
 double Rad(double deg)
 {
@@ -50,7 +48,7 @@ CalibrationRecord Cal()
     c.xAngle = Rad(30.);
     c.yAngle = Rad(30. - 90.);
     c.declination = 0.;
-    c.rotatorAngle = ROTATOR_POSITION_UNKNOWN;
+    c.rotatorAngle = RotatorAngle();
     c.binning = 1;
     c.pierSide = PIER_SIDE_EAST;
     c.raGuideParity = GUIDE_PARITY_EVEN;
@@ -67,7 +65,6 @@ PointingInput Same(const CalibrationRecord& cal = Cal())
     in.xRate = cal.xRate;
     in.newDeclination = cal.declination;
     in.newPierSide = cal.pierSide;
-    in.newRotatorAngle = ROTATOR_POSITION_UNKNOWN;
     in.binning = cal.binning;
     in.cameraPixelSize = 3.75;
     in.profilePixelSize = 3.75;
@@ -96,7 +93,8 @@ TEST(AdjustForPointing, NothingChangedLeavesTheCalibrationAlone)
     EXPECT_FALSE(r.plan.flip);
     EXPECT_FALSE(r.flipped);
     EXPECT_EQ(r.finish.rotator, RotatorAction::None);
-    EXPECT_EQ(r.finish.decComp, DecComp::None);
+    EXPECT_FALSE(r.finish.decComp.compensate);
+    EXPECT_FALSE(r.finish.decComp.alert);
     EXPECT_EQ(r.xRate, Cal().xRate);
     EXPECT_EQ(r.cal.xAngle, Cal().xAngle);
     EXPECT_EQ(r.cal.yAngle, Cal().yAngle);
@@ -109,7 +107,8 @@ TEST(AdjustForPointing, DecZeroToSixtyHalvesTheRaRate)
     PointingInput in = Same();
     in.newDeclination = Rad(60.);
     PointingResult r = AdjustForPointing(in);
-    EXPECT_EQ(r.finish.decComp, DecComp::Compensate);
+    EXPECT_TRUE(r.finish.decComp.compensate);
+    EXPECT_FALSE(r.finish.decComp.alert);
     EXPECT_TRUE(r.finish.decCompensated);
     EXPECT_NEAR(r.xRate, 0.5 * Cal().xRate, 1e-12);
     // the compensated rate is never stored in the calibration
@@ -122,7 +121,8 @@ TEST(AdjustForPointing, DecCompDisabledKeepsTheCalibrationRate)
     in.newDeclination = Rad(60.);
     in.decCompEnabled = false;
     PointingResult r = AdjustForPointing(in);
-    EXPECT_EQ(r.finish.decComp, DecComp::Compensate);
+    EXPECT_TRUE(r.finish.decComp.compensate);
+    EXPECT_FALSE(r.finish.decComp.alert);
     EXPECT_FALSE(r.finish.decCompensated);
     EXPECT_EQ(r.xRate, Cal().xRate);
 }
@@ -142,14 +142,35 @@ TEST(AdjustForPointing, DecNearThePoleIsClampedTo89)
     EXPECT_NEAR(Deg(r.finish.clampedDeclination), -89., 1e-9);
 }
 
-TEST(AdjustForPointing, CalibrationFarFromTheEquatorAlertsAndKeepsTheRate)
+TEST(AdjustForPointing, CalibrationFarFromTheEquatorIsCompensatedAndAlerts)
+{
+    // #357: the rate was kept, so RA pulses at the equator were 2.9 times too long
+    CalibrationRecord cal = Cal();
+    cal.declination = Rad(70.);
+    PointingInput in = Same(cal);
+    in.newDeclination = 0.;
+    PointingResult r = AdjustForPointing(in);
+    EXPECT_TRUE(r.finish.decComp.alert);
+    EXPECT_TRUE(r.finish.decCompensated);
+    EXPECT_NEAR(r.xRate, cal.xRate / std::cos(Rad(70.)), 1e-12);
+    EXPECT_EQ(r.cal.xRate, cal.xRate);
+
+    // with Dec comp off the rate is not touched, and the alert stays
+    in.decCompEnabled = false;
+    r = AdjustForPointing(in);
+    EXPECT_TRUE(r.finish.decComp.alert);
+    EXPECT_FALSE(r.finish.decCompensated);
+    EXPECT_EQ(r.xRate, cal.xRate);
+}
+
+TEST(AdjustForPointing, CalibrationAboveTheDecCompLimitAlertsAndKeepsTheRate)
 {
     CalibrationRecord cal = Cal();
-    cal.declination = Rad(65.);
+    cal.declination = Rad(86.);
     PointingInput in = Same(cal);
     in.newDeclination = Rad(70.);
     PointingResult r = AdjustForPointing(in);
-    EXPECT_EQ(r.finish.decComp, DecComp::Alert);
+    EXPECT_TRUE(r.finish.decComp.alert);
     EXPECT_FALSE(r.finish.decCompensated);
     EXPECT_EQ(r.xRate, cal.xRate);
 }
@@ -161,7 +182,8 @@ TEST(AdjustForPointing, ACompensatedRateFromTheLastGuideIsReset)
     in.xRate = 2. * Cal().xRate;
     in.newDeclination = UNKNOWN_DEC;
     PointingResult r = AdjustForPointing(in);
-    EXPECT_EQ(r.finish.decComp, DecComp::None);
+    EXPECT_FALSE(r.finish.decComp.compensate);
+    EXPECT_FALSE(r.finish.decComp.alert);
     EXPECT_EQ(r.xRate, Cal().xRate);
 
     CalibrationRecord cal = Cal();
@@ -258,28 +280,29 @@ TEST(FlipCalibrationData, UnknownStaysUnknown)
 TEST(AdjustForPointing, RotatorMoveTurnsBothAnglesBack)
 {
     CalibrationRecord cal = Cal();
-    cal.rotatorAngle = 100.;
+    cal.rotatorAngle = { 100., RotatorAngleKind::Mechanical };
     PointingInput in = Same(cal);
-    in.newRotatorAngle = 110.;
+    in.newRotatorAngle = { 110., RotatorAngleKind::Mechanical };
     PointingResult r = AdjustForPointing(in);
     EXPECT_EQ(r.finish.rotator, RotatorAction::Rotate);
     EXPECT_NEAR(r.finish.rotatorDeltaDeg, 10., 1e-12);
     EXPECT_NEAR(AngleDiff(r.cal.xAngle, cal.xAngle - Rad(10.)), 0., 1e-12);
     EXPECT_NEAR(AngleDiff(r.cal.yAngle, cal.yAngle - Rad(10.)), 0., 1e-12);
-    EXPECT_EQ(r.cal.rotatorAngle, 110.);
+    EXPECT_EQ(r.cal.rotatorAngle.degrees, 110.);
 
     // within 0.05 deg is no move
-    in.newRotatorAngle = 100.04;
+    in.newRotatorAngle.degrees = 100.04;
     EXPECT_EQ(AdjustForPointing(in).finish.rotator, RotatorAction::None);
 }
 
 TEST(AdjustForPointing, RotatorUnknownAtCalibrationAlertsAndRecordsTheAngle)
 {
     PointingInput in = Same();
-    in.newRotatorAngle = 45.;
+    in.newRotatorAngle = { 45., RotatorAngleKind::Mechanical };
     PointingResult r = AdjustForPointing(in);
     EXPECT_EQ(r.finish.rotator, RotatorAction::UnknownAtCalibration);
-    EXPECT_EQ(r.cal.rotatorAngle, 45.);
+    EXPECT_EQ(r.cal.rotatorAngle.degrees, 45.);
+    EXPECT_EQ(r.cal.rotatorAngle.kind, RotatorAngleKind::Mechanical);
     EXPECT_EQ(r.cal.xAngle, Cal().xAngle);
 }
 

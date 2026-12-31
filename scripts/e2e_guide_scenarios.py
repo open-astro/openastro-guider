@@ -41,6 +41,9 @@ the main lane, on the plain fake (--instance, --fake-port, --work-dir):
                  first letter of RADirection / DECDirection ("E", "W", "N", "S"), or "" with no pulse (#133)
   frame-drop     while guiding, the camera fails 1 frame, then 2 in a row, with Alpaca 1280: each one is a
                  StarLost and guiding goes on (#136)
+  subframes      while guiding with set_use_subframes true, the camera reads out only the star's region; clouds lose
+                 the star, the camera goes back to the full frame and guiding goes on, also when the camera fails a
+                 region setting on the way; then, looping, the star is deselected and find_star finds it (#347)
 
 the physics lane, on a fake with a 37 deg camera, RA moving cos(Dec) as far, 800 ms of Dec backlash, a drift and
 RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_ARGS; instance and fake port + 1,
@@ -64,6 +67,10 @@ RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_AR
   one-way-dec    Dec guide mode South (the one correcting the fake's drift), the star moved 3 px the way only North
                  pulses correct, guide without recalibration: Status 0 with North pulses against the mode, and no
                  North pulse after a South one
+  backlash       guiding_assistant_start with measure_backlash: the fake's 800 ms within three of the reported
+                 sigmas, "valid", and recommended. Again with the Dec axis sticking late in the South moves, after the
+                 steps the backlash is read from: the trial pulse misses, and the result is "aborted" with no value
+                 and nothing to apply (#350)
 
 and the gear and faults lanes of scripts/e2e_equipment_scenarios.py (instance and fake port + 2 and + 3,
 <work-dir>/gear and <work-dir>/faults; see its docstring): connect side effects, the #139 latch, auto-connect and the
@@ -229,8 +236,14 @@ class Fake:
     def clouds(self, frames, dim):
         return self.request("PUT", "/fake/clouds", {"frames": frames, "dim": dim})
 
+    def dec_stick(self, ms):
+        return self.request("PUT", "/fake/dec_stick", {"ms": ms})
+
     def telescope(self, prop):
         return self.request("GET", f"/api/v1/telescope/0/{prop}")["Value"]
+
+    def camera(self, prop):
+        return self.request("GET", f"/api/v1/camera/0/{prop}")["Value"]
 
     def slew(self, ra_hours, dec_deg):
         """Move the mount the way Ara does for a new target: straight to the Alpaca telescope, not via the guider."""
@@ -386,6 +399,8 @@ TRUTH_ANGLE_DEG = 2.0  # calibration angles within this of the truth
 TRUTH_RATE_FRACTION = 0.05  # calibration rates within this fraction of the truth
 DITHER_AMOUNT = 3
 TRUE_STAR_PX = 0.75  # the true star's move within this of the lock's, after a dither settled
+BACKLASH_SAMPLING_S = 60  # the Guiding Assistant's drift, which the backlash measurement takes off, from this long
+BACKLASH_STICK_MS = 2000  # the Dec axis sticks for this much pulse time during the South moves
 CLOUD_FRAMES = 5
 ONE_WAY_START_PX = 3.0  # the star's offset on the side a one-direction Dec mode does not correct
 ONE_WAY_STEPS_AFTER = 8  # GuideSteps after the settle in which the mode's own direction must not reverse
@@ -563,6 +578,69 @@ def scenario_frame_drops(cli, fake, args):
         expect(cli.call("get_app_state") == "Guiding", f"not guiding after {drops} dropped frames")
         results.append(f"{drops} drop(s): {len(lost_now)} StarLost, guiding")
     return "; ".join(results)
+
+
+SUBFRAME_CLOUD_FRAMES = 3
+
+
+def scenario_subframe_star_lost(cli, fake):
+    """#347: with subframes on, a lost star sends the camera back to the full frame, and the star is found again.
+    First while guiding, once with every region setting working and once with NumX failing on the way back, which
+    fails that one frame; then looping, with the star deselected and find_star (the case of the report)."""
+    full = [0, 0, *FAKE_SIZE]
+
+    def region():
+        return [fake.camera(prop) for prop in ("startx", "starty", "numx", "numy")]
+
+    def wait_region(small, what):
+        deadline = time.time() + 30
+        while (region()[2] < FAKE_SIZE[0] / 2) != small:
+            expect(time.time() < deadline, f"{what}: the camera's region is still {region()} after 30 s")
+            time.sleep(0.1)
+        return region()
+
+    def lose_and_recover(what, before=lambda: None):
+        """Clouds while guiding on a subframe: a StarLost each frame, then GuideSteps on a subframe again."""
+        wait_region(True, what)
+        start = cli.mark()
+        before()
+        fake.clouds(SUBFRAME_CLOUD_FRAMES, CLOUD_DIM)
+        lost = cli.wait_events(start, "StarLost", count=SUBFRAME_CLOUD_FRAMES, timeout=60,
+                               abort_on=GUIDE_FAILURES)
+        expect(region() == full, f"{what}: the camera's region with the star lost is {region()}, not {full}")
+        last_lost = cli.events_since(start).index(lost[-1]) + start + 1
+        cli.wait_events(last_lost, "GuideStep", count=3, timeout=30, abort_on=GUIDE_FAILURES)
+        lost_now = cli.events_since(start, ("StarLost",))
+        expect(len(lost_now) == SUBFRAME_CLOUD_FRAMES,
+               f"{what}: {len(lost_now)} StarLost for {SUBFRAME_CLOUD_FRAMES} clouded frames")
+        expect(cli.call("get_camera_frame_size") == list(FAKE_SIZE),
+               f"{what}: frame size {cli.call('get_camera_frame_size')}")
+        return lost_now, wait_region(True, what)
+
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the subframes")
+    cli.call("set_use_subframes", {"enabled": True})
+    try:
+        _, box = lose_and_recover("clouds")
+
+        # The next NumX is the one of the first full frame, on the second clouded frame: it fails, so the camera
+        # still has the small width. That frame is dropped, not taken as the full size, and the next one is full.
+        # (The subframe stays at the lock position while guiding, so no NumX is sent before the star is lost.)
+        lost, _ = lose_and_recover("clouds with NumX failing",
+                                   before=lambda: fake.inject("numx", 1280, 1, "e2e region failure"))
+        failed = ["e2e region failure" in e.get("Status", "") for e in lost]
+        expect(failed == [False, True, False], f"the StarLost with NumX failing once: {[strip(e) for e in lost]}")
+
+        cli.call("stop_capture")
+        cli.wait_state("Stopped", 30)
+        expect(cli.call("loop") == 0, "loop did not return 0")  # the star is still selected
+        wait_region(True, "looping")
+        cli.call("deselect_star")
+        wait_region(False, "star deselected")
+        pos = loop_and_find_star(cli)
+        expect(cli.call("get_camera_frame_size") == list(FAKE_SIZE), "the frame size changed")
+    finally:
+        cli.call("set_use_subframes", {"enabled": False})
+    return f"region {box} while guiding, {full} with the star lost; found again at {pos}"
 
 
 # #210: a single frame long enough to change the noise reduction while it is exposed (the camera sleeps all but the
@@ -2036,6 +2114,51 @@ def scenario_one_way_dec_start(cli, fake, args):
         cli.call("set_dec_guide_mode", {"mode": "Auto"})
 
 
+def measure_backlash(cli, fake, stick):
+    """A Guiding Assistant run with the backlash test, from guiding. With stick, the Dec axis sticks at the last but
+    one South move. Returns the GuidingAssistantDone event."""
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the backlash measurement")
+    start = cli.mark()
+    cli.call("guiding_assistant_start", {"duration_s": BACKLASH_SAMPLING_S, "measure_backlash": True})
+    deadline = time.time() + BACKLASH_SAMPLING_S + 300
+    while stick:
+        expect(time.time() < deadline, "the backlash test never got to its last but one South move")
+        progress = cli.events_since(start, ("GuidingAssistantProgress", "GuidingAssistantDone"))
+        last = progress[-1] if progress else {}
+        expect(last.get("Event") != "GuidingAssistantDone", f"the run ended before the Dec axis stuck: {strip(last)}")
+        south = re.fullmatch(r"Moving South for \d+ ms, step (\d+) / (\d+)", last.get("backlash_status", ""))
+        if south and int(south[1]) >= int(south[2]) - 1:
+            fake.dec_stick(BACKLASH_STICK_MS)
+            break
+        time.sleep(0.05)
+    return cli.wait_events(start, "GuidingAssistantDone", timeout=max(1.0, deadline - time.time()),
+                           abort_on=("StarLost", "GuidingStopped"))[0]
+
+
+def scenario_backlash_measurement(cli, fake, args):
+    """The Guiding Assistant's backlash test reads the fake's true Dec backlash, and does not report a value its own
+    trial pulse contradicts (#350)."""
+    true_ms = fake.truth()["dec_backlash_ms"]
+    good = measure_backlash(cli, fake, stick=False)
+    expect(good.get("state") == "done" and good.get("backlash_result") == "valid", f"backlash test: {strip(good)}")
+    ms, sigma = good["backlash_ms"], good["backlash_sigma_ms"]
+    expect(0 < sigma and abs(ms - true_ms) <= 3 * sigma, f"measured {ms} +/- {sigma} ms, the fake has {true_ms:g}")
+    expect(good["recommendations"].get("dec_backlash_ms") == ms // 10 * 10, f"recommended: {good['recommendations']}")
+
+    cli.wait_events(cli.mark(), "GuideStep", count=5, timeout=60, abort_on=GUIDE_FAILURES)
+    bad = measure_backlash(cli, fake, stick=True)
+    expect(bad.get("state") == "done" and bad.get("backlash_result") == "aborted",
+           f"backlash test with a sticking Dec axis: {strip(bad)}")
+    expect("not reliable" in bad.get("backlash_status", ""), f"no reason in backlash_status: {strip(bad)}")
+    left = [k for k in ("backlash_ms", "backlash_sigma_ms", "backlash_px") if k in bad]
+    expect(not left, f"{left} in a result that is not reliable: {strip(bad)}")
+    expect("dec_backlash_ms" not in bad["recommendations"], f"recommended: {bad['recommendations']}")
+    code, msg = call_error(cli, "guiding_assistant_apply", {"which": ["dec_backlash"]})
+    expect(code == 1, f"apply dec_backlash with no reliable result: {code} {msg!r}")
+    return (f"{ms} +/- {sigma} ms measured of {true_ms:g}; with the axis sticking for {BACKLASH_STICK_MS} ms: "
+            f"{bad['backlash_result']!r}, no value, apply refused ({msg!r})")
+
+
 def run_smoke(args, fake, work):
     cmd = [sys.executable, os.path.join(REPO, "scripts", "phd2_rpc_smoke.py"), "--port", str(args.rpc_port),
            "--timeout", "30", "--calibration-timeout", str(args.calibration_timeout),
@@ -2107,7 +2230,9 @@ def lane_steps(lane, step, cli, fake, args, ctx):
             if step("calibrate and guide (event order)", lambda: scenario_calibrate_and_guide(cli, args)):
                 step("guide history matches the GuideSteps (#133)", lambda: scenario_guide_history(cli))
                 if step("recalibrate on a new target", lambda: scenario_new_target(cli, fake, args)):
-                    step("frame drops while guiding (#136)", lambda: scenario_frame_drops(cli, fake, args))
+                    if step("frame drops while guiding (#136)", lambda: scenario_frame_drops(cli, fake, args)):
+                        step("a star lost with subframes on is found again (#347)",
+                             lambda: scenario_subframe_star_lost(cli, fake))
         return
     # physics: one calibration, then the guiding scenarios on it
     if step("connect the fake camera and mount", connect) and step(
@@ -2121,6 +2246,8 @@ def lane_steps(lane, step, cli, fake, args, ctx):
         step("thin cloud clears while guiding (#342)", lambda: scenario_cloud_clears(cli, fake, args))
         step("a one-direction Dec start on the wrong side settles",
              lambda: scenario_one_way_dec_start(cli, fake, args))
+        step("the Guiding Assistant measures the Dec backlash (#350)",
+             lambda: scenario_backlash_measurement(cli, fake, args))
 
 
 def run_lane(lane, args, work, t0):

@@ -207,6 +207,8 @@ set(cam_SRC
   ${phd_src_dir}/jsonrpc_request.h
   ${phd_src_dir}/alpaca_gain.cpp
   ${phd_src_dir}/alpaca_gain.h
+  ${phd_src_dir}/alpaca_frame.cpp
+  ${phd_src_dir}/alpaca_frame.h
   ${phd_src_dir}/alpaca_poll.cpp
   ${phd_src_dir}/alpaca_poll.h
   ${phd_src_dir}/exposure_abort.cpp
@@ -234,6 +236,8 @@ set(scopes_SRC
   ${phd_src_dir}/calibration_adjust.h
   ${phd_src_dir}/calibration_codec.cpp
   ${phd_src_dir}/calibration_codec.h
+  ${phd_src_dir}/calibration_fit.cpp
+  ${phd_src_dir}/calibration_fit.h
   ${phd_src_dir}/calibration_run.cpp
   ${phd_src_dir}/calibration_run.h
   ${phd_src_dir}/calibration_sanity.cpp
@@ -257,6 +261,8 @@ source_group(Scopes FILES ${scopes_SRC})
 set(guiding_SRC
   ${phd_src_dir}/backlash_comp.cpp
   ${phd_src_dir}/backlash_comp.h
+  ${phd_src_dir}/backlash_measure.cpp
+  ${phd_src_dir}/backlash_measure.h
   ${phd_src_dir}/guide_algorithm_hysteresis.cpp
   ${phd_src_dir}/guide_algorithm_hysteresis.h
   ${phd_src_dir}/guide_algorithm_gaussian_process.cpp # MPI.IS PEC Guider: requires link to the GP target (contrib)
@@ -336,6 +342,9 @@ set(phd2_SRC
   ${phd_src_dir}/guiding_stats.h
   ${phd_src_dir}/image_math.cpp
   ${phd_src_dir}/image_math.h
+  ${phd_src_dir}/bad_pixels.cpp
+  ${phd_src_dir}/bad_pixels.h
+  ${phd_src_dir}/bin_pixels.h
   ${phd_src_dir}/imagelogger.cpp
   ${phd_src_dir}/imagelogger.h
   ${phd_src_dir}/json_parser.cpp
@@ -367,6 +376,8 @@ set(phd2_SRC
   ${phd_src_dir}/rotator.cpp
   ${phd_src_dir}/rotator.h
 
+  ${phd_src_dir}/rotator_angle.cpp
+  ${phd_src_dir}/rotator_angle.h
   ${phd_src_dir}/rotator_alpaca.cpp
   ${phd_src_dir}/rotator_alpaca.h
 

@@ -3,10 +3,11 @@
  *  PHD Guiding
  *
  *  The mount calibration state machine, moved out of
- *  Scope::UpdateCalibrationState (#142). The statements are the old ones in
- *  the old order, with the Scope members renamed into this class, the
- *  m_calibration fields into Measured, and each wx/app call turned into an
- *  Effect, a Probe call or a Fail.
+ *  Scope::UpdateCalibrationState (#142): each wx/app call became an Effect, a
+ *  Probe call or a Fail. Since #349 it also takes star drift out of the
+ *  result, measures a leg again that lost too many frames and sends a refused
+ *  pulse again; with none of those it makes the old code's calls in the old
+ *  order (test_calibration_run_parity.cpp has the exceptions).
  *
  *  This source code is distributed under the following "BSD" license
  *  Redistribution and use in source and binary forms, with or without
@@ -279,20 +280,201 @@ void CalibrationRun::Begin(const Pt& initialLocation, std::optional<double> decl
     m_measured = Measured();
     m_eastAlertShown = false;
     m_completeReported = false;
+    m_sentPulse.reset();
+    m_refusedPulses = 0;
+    m_lastFrameNumber.reset();
+    m_lostFrames = 0;
+    m_legRepeated = false;
+    m_raSamples.clear();
+    m_raPulseMs = 0.;
+    m_driftX = m_driftY = 0.;
 }
 
 void CalibrationRun::Clear()
 {
     m_state = State::Cleared;
+    m_sentPulse.reset();
 }
 
-FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s, Probe& probe, Sink& sink)
+void CalibrationRun::SendPulse(Sink& sink, Dir dir, int ms)
+{
+    m_sentPulse = Pulse { dir, ms };
+    if (dir == Dir::West)
+        m_raPulseMs += ms;
+    else if (dir == Dir::East)
+        m_raPulseMs -= ms;
+
+    Move(sink, dir, ms);
+}
+
+// #349. The step counts and m_raPulseMs already have the pulse, so sending it again makes them true. The frame
+// is no step: it is not logged or measured, and the time it took is in the next frame's.
+FrameResult CalibrationRun::ResendRefusedPulse(Sink& sink)
+{
+    if (++m_refusedPulses >= MAX_REFUSED_PULSES)
+        return Failed(Fail::PulsesFailed);
+
+    Debug(sink, "Calibration pulse dir=%d dur=%d refused (%d in a row), sending it again\n", static_cast<int>(m_sentPulse->dir),
+          m_sentPulse->ms, m_refusedPulses);
+    Move(sink, m_sentPulse->dir, m_sentPulse->ms);
+    return FrameResult();
+}
+
+// The next pulse of a leg that brings the star back; false when they are all sent
+bool CalibrationRun::SendPulseBack(Sink& sink, Dir dir, const StepRecord& info, Message message)
+{
+    if (m_recenterRemaining <= 0)
+        return false;
+
+    const int duration = std::min(m_recenterDuration, m_recenterRemaining);
+    Status(sink, info, message, m_calibrationSteps);
+    m_recenterRemaining -= duration;
+    --m_calibrationSteps;
+    SendPulse(sink, dir, duration);
+    return true;
+}
+
+void CalibrationRun::CountLostFrames(unsigned int frameNumber)
+{
+    if (m_lastFrameNumber && frameNumber > *m_lastFrameNumber)
+        m_lostFrames += (int) (frameNumber - *m_lastFrameNumber - 1);
+    m_lastFrameNumber = frameNumber;
+}
+
+// #349. The leg is not started again from where the star is: each try takes it a calibration distance further,
+// and auto-select leaves room for one (edge_allowance.h). The return leg sends back the leg's own pulses.
+void CalibrationRun::StartReturnToRepeat(Sink& sink, State returnLeg, int stepMs)
+{
+    Debug(sink, "%d frames lost, going back to measure the leg again\n", m_lostFrames);
+    m_recenterRemaining = m_calibrationSteps * stepMs;
+    m_recenterDuration = stepMs;
+    m_state = returnLeg;
+}
+
+void CalibrationRun::StartWestAgain()
+{
+    m_legRepeated = true;
+    m_lostFrames = 0;
+    m_calibrationSteps = 0;
+    m_calibrationStartingLocation.valid = false; // the next frame's
+    m_measured.raSteps.clear();
+    m_raSamples.clear();
+    m_state = State::GoWest;
+}
+
+void CalibrationRun::StartNorthAgain(const Frame& frame, const Settings& s, Probe& probe, Sink& sink)
+{
+    m_legRepeated = true;
+    m_measured.decSteps.clear();
+    StartBacklashClearing(frame, s, probe, sink); // the South pulses reversed the axis
+}
+
+void CalibrationRun::StartBacklashClearing(const Frame& frame, const Settings& s, Probe& probe, Sink& sink)
+{
+    m_calibrationSteps = 0;
+    m_calibrationStartingLocation = frame.star;
+    m_calibrationStartingTimeMs = frame.timeMs;
+    m_state = State::ClearBacklash;
+    m_blMarkerPoint = frame.star;
+    m_blMarkerTimeMs = frame.timeMs;
+    GetRADecCoordinates(probe, &m_calibrationStartingCoords);
+    // the Dec leg's move estimated for the Dec at Begin, the RA leg's when it is not known (#156)
+    m_blExpectedBacklashStep = BacklashClearingStepPx(m_measured.xRate, s.stepMs, m_declinationRad);
+
+    double RASpeed = 0.;
+    double DecSpeed = 0.;
+    if (probe.GuideRates(&RASpeed, &DecSpeed) && RASpeed != 0.0 && RASpeed != DecSpeed)
+    {
+        m_blExpectedBacklashStep *= DecSpeed / RASpeed;
+    }
+
+    m_blMaxClearingPulses = 8 > BL_MAX_CLEARING_TIME / s.stepMs ? 8 : BL_MAX_CLEARING_TIME / s.stepMs;
+    m_blLastCumDistance = 0;
+    m_blAcceptedMoves = 0;
+    Debug(sink, "Backlash: Looking for 3 moves of %0.1f px, max attempts = %d\n", m_blExpectedBacklashStep,
+          m_blMaxClearingPulses);
+}
+
+// #349. The West leg's own angle and rate count the drift as pulse movement. They serve until the East leg is
+// done (the recenter pulse size, the East advisory); this replaces them with the fit over both legs, and only
+// then is the RA result reported. A leg the fit cannot use keeps them, with no drift.
+void CalibrationRun::FinishRaLegs(Sink& sink)
+{
+    const std::optional<calibration_fit::RaFit> fit = calibration_fit::FitRaLegs(m_raSamples, m_legRepeated);
+    if (fit)
+    {
+        m_measured.xAngle = Angle(Pt::At(0., 0.), Pt::At(fit->pulseX, fit->pulseY));
+        m_measured.xRate = std::hypot(fit->pulseX, fit->pulseY);
+        m_driftX = fit->driftX;
+        m_driftY = fit->driftY;
+        Debug(sink, "RA fit over West and East: angle=%.1f rate=%.3f drift=%.3f,%.3f px/min backlash=%.0f ms\n",
+              Degrees(m_measured.xAngle), m_measured.xRate * 1000.0, m_driftX * 60000.0, m_driftY * 60000.0, fit->backlashMs);
+    }
+    else
+        Debug(sink, "RA fit over West and East: not usable, keeping the West leg's angle and rate\n");
+
+    DirectComplete(sink, true, m_measured.xAngle, m_measured.xRate, m_measured.raParity);
+    m_legRepeated = false; // the North leg may be repeated too
+}
+
+// The Dec angle and rate from the North leg's first and last position, less what the star drifted between them (#349).
+// The rate is that of the move square to RA, the direction guiding takes Dec in (#348): RA's periodic error during the
+// leg is not Dec movement. False when little of the star's move is left: the Dec axis moved little or not at all.
+bool CalibrationRun::MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink)
+{
+    // How much of the star's move over the leg must be the Dec axis's
+    constexpr double MIN_DEC_SHARE = 0.5;
+
+    const double elapsedMs = (double) (frame.timeMs - m_calibrationStartingTimeMs);
+    const Pt northEnd = Pt::At(frame.star.x - m_driftX * elapsedMs, frame.star.y - m_driftY * elapsedMs);
+    const double dist = Distance(m_calibrationStartingLocation, northEnd);
+
+    // note: this calculation is reversed from the ra calculation, because
+    // that one was calibrating WEST, but the angle is really relative
+    // to EAST
+    const double yAngle = Angle(northEnd, m_calibrationStartingLocation);
+    const double a1 = NormAngle(m_measured.xAngle + M_PI / 2.);
+    const double a2 = NormAngle(m_measured.xAngle - M_PI / 2.);
+    const double squareAngle = std::fabs(NormAngle(a1 - yAngle)) < std::fabs(NormAngle(a2 - yAngle)) ? a1 : a2;
+    const double decDist = dist * std::cos(yAngle - squareAngle);
+    if (s.assumeOrthogonal)
+        Debug(sink,
+              "Assuming orthogonal axes: measured Y angle = %.1f, X angle = %.1f, orthogonal = "
+              "%.1f, %.1f, best = %.1f, dist = %.2f, dec_dist = %.2f\n",
+              Degrees(yAngle), Degrees(m_measured.xAngle), Degrees(a1), Degrees(a2), Degrees(squareAngle), dist, decDist);
+
+    const double starDist = Distance(m_calibrationStartingLocation, frame.star);
+    if (decDist < MIN_DEC_SHARE * starDist)
+    {
+        Debug(sink, "North leg: the star moved %.1f px, only %.1f px of it in Dec\n", starDist, decDist);
+        return false;
+    }
+
+    const double raDrift = (m_driftX * std::cos(m_measured.xAngle) + m_driftY * std::sin(m_measured.xAngle)) * elapsedMs;
+    const Pt raDriftKept =
+        Pt::At(northEnd.x + raDrift * std::cos(m_measured.xAngle), northEnd.y + raDrift * std::sin(m_measured.xAngle));
+
+    m_measured.yAngle = s.assumeOrthogonal ? squareAngle : yAngle;
+    m_measured.yAngleRaDriftKept = s.assumeOrthogonal ? squareAngle : Angle(raDriftKept, m_calibrationStartingLocation);
+    m_measured.yRate = decDist / (m_calibrationSteps * s.stepMs);
+    return true;
+}
+
+FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe& probe, Sink& sink)
 {
     FrameResult result;
+    const Pt& currentLocation = frame.star;
+
+    CountLostFrames(frame.number);
+    if (frame.pulseRefused && m_sentPulse)
+        return ResendRefusedPulse(sink);
+    m_sentPulse.reset();
+    m_refusedPulses = 0;
 
     if (!m_calibrationStartingLocation.valid)
     {
         m_calibrationStartingLocation = currentLocation;
+        m_calibrationStartingTimeMs = frame.timeMs;
         GetRADecCoordinates(probe, &m_calibrationStartingCoords);
 
         char coords[64] = "N/A";
@@ -301,6 +483,9 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         Debug(sink, "Scope::UpdateCalibrationState: starting location = %.2f,%.2f coords = %s\n", currentLocation.x,
               currentLocation.y, coords);
     }
+
+    if (m_state == State::GoWest || m_state == State::GoEast)
+        m_raSamples.push_back({ m_raPulseMs, (double) frame.timeMs, currentLocation.x, currentLocation.y });
 
     double dX = DX(m_calibrationStartingLocation, currentLocation);
     double dY = DY(m_calibrationStartingLocation, currentLocation);
@@ -332,16 +517,22 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         LogStep(sink, info);
         m_measured.raSteps.emplace_back(dX, dY);
 
+        if (LegLostTooManyFrames())
+        {
+            StartReturnToRepeat(sink, State::ReturnEast, raStepMs);
+            return result;
+        }
+
         if (dist < dist_crit)
         {
             if (m_calibrationSteps++ > MAX_CALIBRATION_STEPS)
                 return Failed(Fail::RaDidNotMove);
             Status(sink, info, Message::WestStep, m_calibrationSteps);
-            Move(sink, Dir::West, raStepMs);
+            SendPulse(sink, Dir::West, raStepMs);
             return result;
         }
 
-        // West calibration complete
+        // West calibration complete; the angle and rate are provisional, see FinishRaLegs
 
         m_measured.xAngle = Angle(m_calibrationStartingLocation, currentLocation);
         m_measured.xRate = dist / (m_calibrationSteps * raStepMs);
@@ -367,7 +558,6 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
               Degrees(m_measured.xAngle), m_measured.xRate * 1000.0, static_cast<int>(m_measured.raParity));
 
         m_measured.raStepCount = m_calibrationSteps;
-        DirectComplete(sink, true, m_measured.xAngle, m_measured.xRate, m_measured.raParity);
 
         // for GO_EAST m_recenterRemaining contains the total remaining duration.
         // Choose the largest pulse size that will not lose the guide star or exceed
@@ -380,6 +570,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
             m_recenterDuration = (int) std::floor((double) s.maxMovePx / m_measured.xRate);
             if (m_recenterDuration > s.maxRaMs)
                 m_recenterDuration = s.maxRaMs;
+            m_recenterDuration = std::min(m_recenterDuration, DivRoundUp(m_recenterRemaining, MIN_EAST_PULSES));
             if (m_recenterDuration < raStepMs)
                 m_recenterDuration = raStepMs;
         }
@@ -401,19 +592,12 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         LogStep(sink, info);
         m_measured.raSteps.emplace_back(dX, dY);
 
-        if (m_recenterRemaining > 0)
+        if (SendPulseBack(sink, Dir::East, info, Message::EastStep))
+            return result;
+
+        if (LegLostTooManyFrames())
         {
-            int duration = m_recenterDuration;
-            if (duration > m_recenterRemaining)
-                duration = m_recenterRemaining;
-
-            Status(sink, info, Message::EastStep, m_calibrationSteps);
-
-            m_recenterRemaining -= duration;
-            --m_calibrationSteps;
-            m_lastLocation = currentLocation;
-
-            Move(sink, Dir::East, duration);
+            StartWestAgain();
             return result;
         }
 
@@ -433,11 +617,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
                 m_eastAlertShown = true;
             }
         }
-        // setup for clear backlash
-
-        m_calibrationSteps = 0;
-        dist = dX = dY = 0.0;
-        m_calibrationStartingLocation = currentLocation;
+        FinishRaLegs(sink);
 
         if (s.decMode == DecMode::None)
         {
@@ -450,24 +630,9 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
             return result;
         }
 
-        m_state = State::ClearBacklash;
-        m_blMarkerPoint = currentLocation;
-        GetRADecCoordinates(probe, &m_calibrationStartingCoords);
-        // the Dec leg's move estimated for the Dec at Begin, the RA leg's when it is not known (#156)
-        m_blExpectedBacklashStep = BacklashClearingStepPx(m_measured.xRate, s.stepMs, m_declinationRad);
-
-        double RASpeed = 0.;
-        double DecSpeed = 0.;
-        if (probe.GuideRates(&RASpeed, &DecSpeed) && RASpeed != 0.0 && RASpeed != DecSpeed)
-        {
-            m_blExpectedBacklashStep *= DecSpeed / RASpeed;
-        }
-
-        m_blMaxClearingPulses = 8 > BL_MAX_CLEARING_TIME / s.stepMs ? 8 : BL_MAX_CLEARING_TIME / s.stepMs;
-        m_blLastCumDistance = 0;
-        m_blAcceptedMoves = 0;
-        Debug(sink, "Backlash: Looking for 3 moves of %0.1f px, max attempts = %d\n", m_blExpectedBacklashStep,
-              m_blMaxClearingPulses);
+        // setup for clear backlash
+        dist = dX = dY = 0.0;
+        StartBacklashClearing(frame, s, probe, sink);
         // fall through
         Debug(sink, "Falling Through to state CLEAR_BACKLASH\n");
     }
@@ -485,7 +650,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         {
             // Get things moving with the first clearing pulse
             Debug(sink, "Backlash: Starting north clearing using pulse width of %d\n", s.stepMs);
-            Move(sink, Dir::North, s.stepMs);
+            SendPulse(sink, Dir::North, s.stepMs);
             m_calibrationSteps = 1;
             Status(sink, info, Message::BacklashFirst, 1);
             return result;
@@ -520,9 +685,10 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
             if (m_calibrationSteps < m_blMaxClearingPulses && blCumDelta < dist_crit)
             {
                 // Still have attempts left, haven't moved the star by 25 px yet
-                Move(sink, Dir::North, s.stepMs);
+                SendPulse(sink, Dir::North, s.stepMs);
                 m_calibrationSteps++;
                 m_blMarkerPoint = currentLocation;
+                m_blMarkerTimeMs = frame.timeMs;
                 GetRADecCoordinates(probe, &m_calibrationStartingCoords);
                 m_blLastCumDistance = blCumDelta;
                 Status(sink, info, Message::BacklashStep, m_calibrationSteps);
@@ -542,6 +708,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
                     // as PHD1)
                     m_calibrationSteps = 0;
                     m_calibrationStartingLocation = currentLocation;
+                    m_calibrationStartingTimeMs = frame.timeMs;
                     dX = 0;
                     dY = 0;
                     dist = 0;
@@ -563,6 +730,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
 
             m_calibrationSteps = 1;
             m_calibrationStartingLocation = m_blMarkerPoint;
+            m_calibrationStartingTimeMs = m_blMarkerTimeMs;
             dX = DX(m_blMarkerPoint, currentLocation);
             dY = DY(m_blMarkerPoint, currentLocation);
             dist = Distance(m_blMarkerPoint, currentLocation);
@@ -575,6 +743,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
               m_blMarkerPoint.y, m_blDistanceMoved);
         Debug(sink, "Backlash: Total distance moved = %0.1f\n", Distance(currentLocation, m_calibrationInitialLocation));
 
+        m_lostFrames = 0;
         m_state = State::GoNorth;
         // falling through to start moving north
         Debug(sink, "Backlash: Falling Through to state GO_NORTH\n");
@@ -587,39 +756,23 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         LogStep(sink, info);
         m_measured.decSteps.emplace_back(dX, dY);
 
+        if (LegLostTooManyFrames())
+        {
+            StartReturnToRepeat(sink, State::ReturnSouth, s.stepMs);
+            return result;
+        }
+
         if (dist < dist_crit)
         {
             if (m_calibrationSteps++ > MAX_CALIBRATION_STEPS)
                 return Failed(Fail::DecDidNotMove);
             Status(sink, info, Message::NorthStep, m_calibrationSteps);
-            Move(sink, Dir::North, s.stepMs);
+            SendPulse(sink, Dir::North, s.stepMs);
             return result;
         }
 
-        // note: this calculation is reversed from the ra calculation, because
-        // that one was calibrating WEST, but the angle is really relative
-        // to EAST
-        if (s.assumeOrthogonal)
-        {
-            double a1 = NormAngle(m_measured.xAngle + M_PI / 2.);
-            double a2 = NormAngle(m_measured.xAngle - M_PI / 2.);
-            double yAngle = Angle(currentLocation, m_calibrationStartingLocation);
-            m_measured.yAngle = std::fabs(NormAngle(a1 - yAngle)) < std::fabs(NormAngle(a2 - yAngle)) ? a1 : a2;
-            double dec_dist = dist * std::cos(yAngle - m_measured.yAngle);
-            m_measured.yRate = dec_dist / (m_calibrationSteps * s.stepMs);
-
-            Debug(sink,
-                  "Assuming orthogonal axes: measured Y angle = %.1f, X angle = %.1f, orthogonal = "
-                  "%.1f, %.1f, best = %.1f, dist = %.2f, dec_dist = %.2f\n",
-                  Degrees(yAngle), Degrees(m_measured.xAngle), Degrees(a1), Degrees(a2), Degrees(m_measured.yAngle), dist,
-                  dec_dist);
-        }
-        else
-        {
-            m_measured.yAngle = Angle(currentLocation, m_calibrationStartingLocation);
-            m_measured.yRate = dist / (m_calibrationSteps * s.stepMs);
-        }
-
+        if (!MeasureNorthLeg(frame, s, sink))
+            return Failed(Fail::DecDidNotMove);
         m_measured.decStepCount = m_calibrationSteps;
 
         m_measured.decParity = Parity::Unknown;
@@ -675,20 +828,8 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         LogStep(sink, info);
         m_measured.decSteps.emplace_back(dX, dY);
 
-        if (m_recenterRemaining > 0)
-        {
-            int duration = m_recenterDuration;
-            if (duration > m_recenterRemaining)
-                duration = m_recenterRemaining;
-
-            Status(sink, info, Message::SouthStep, m_calibrationSteps);
-
-            m_recenterRemaining -= duration;
-            --m_calibrationSteps;
-
-            Move(sink, Dir::South, duration);
+        if (SendPulseBack(sink, Dir::South, info, Message::SouthStep))
             return result;
-        }
 
         // Check for obvious guide cable problem and no useful south moves
         southDistMoved = Distance(m_southStartingLocation, currentLocation);
@@ -760,7 +901,7 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
                     ++m_calibrationSteps;
                     StepRecord info { Leg::NudgeSouth, m_calibrationSteps, dX, dY, currentLocation, dist };
                     Status(sink, info, Message::NudgeSouth, m_calibrationSteps);
-                    Move(sink, Dir::South, pulseAmt);
+                    SendPulse(sink, Dir::South, pulseAmt);
                     return result;
                 }
             }
@@ -797,6 +938,24 @@ FrameResult CalibrationRun::OnFrame(const Pt& currentLocation, const Settings& s
         result.firstComplete = !m_completeReported;
         m_completeReported = true;
         return result;
+
+    case State::ReturnEast:
+    {
+        StepRecord info { Leg::East, m_calibrationSteps, dX, dY, currentLocation, dist };
+        LogStep(sink, info);
+        if (!SendPulseBack(sink, Dir::East, info, Message::EastStep))
+            StartWestAgain();
+        return result;
+    }
+
+    case State::ReturnSouth:
+    {
+        StepRecord info { Leg::South, m_calibrationSteps, dX, dY, currentLocation, dist };
+        LogStep(sink, info);
+        if (!SendPulseBack(sink, Dir::South, info, Message::SouthStep))
+            StartNorthAgain(frame, s, probe, sink);
+        return result;
+    }
     }
 
     return result;

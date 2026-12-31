@@ -1476,6 +1476,105 @@ build that fails for any reason leaves them loaded. With `clear_existing` they u
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
 
+## 2026-12-31 — Dec is square to RA in every guide step (#348)
+
+No API change. The guider turned a star offset into RA and Dec with the Dec axis the calibration
+measured, on the wrong side of square: with the axes measured 6° off square, a pure RA offset of
+10 px read 1.05 px in Dec. RA and Dec are square on the sky, so Dec is now taken exactly square to
+RA, and the measured Dec angle says only which side Dec is on.
+
+- `DECDistanceRaw`, `DECDistanceGuide` and the Dec pulse of a `GuideStep` no longer carry part of
+  the RA error, most visibly after a dither. The RA fields are unchanged.
+- A `dither` moves the lock position as before: that direction already took Dec square to RA.
+- `get_calibration_data` still returns `yAngle` as measured. The `Alert` for axes more than 12.5° off
+  square now looks at the Dec angle with and without RA's part of the star drift (#349), and is only
+  raised when both are off: RA's periodic error could set it off alone.
+
+ARA: no code change.
+
+## 2026-12-31 — a calibration made above Dec 60° is compensated (#357)
+
+No API change. Guiding with a calibration made above Dec 60° used its RA rate as measured at any
+other Dec: calibrated at 70° and guiding at the equator, RA pulses were 2.9 times too long. This
+replaces the 60° limit described under #157 above.
+
+- A calibration made at up to Dec 85° now has its RA rate scaled by cos(Dec now) / cos(calibration
+  Dec), as below 60°, when Dec compensation is on. Above 85° the rate is still used as measured.
+- The `Alert` is raised in the same cases as before (calibration above 60°, RA rate changed by more
+  than 5%). When the rate was scaled its text is new: "Calibration was made far from the equator. The
+  RA guide rate has been adjusted for the current declination, but recalibration is recommended."
+  When it was not (above 85°, or Dec compensation off) it is still "Calibration was too far from
+  equator, recalibration is needed."
+
+ARA: no code change, unless it matches the `Alert` text.
+
+## 2026-12-31 — a rotator sync no longer turns the calibration (#346, #357)
+
+No new method, event or field. The guider follows the rotator's `mechanicalposition`, which a sync leaves alone,
+and `position` only when the driver has no mechanical angle (or an interface older than it, behind ASCOM Remote). A real turn still turns the calibration.
+
+- `guide` with `recalibrate: false` can now calibrate by itself, before it guides and settles, when it is not known
+  how the camera turned since the calibration: once after the update, for a calibration an older version saved with a
+  rotator; when the driver was changed or its `reverse` or the guider's own "reversed" switched; and after a turn of more than 2° with the driver's
+  `reverse` on, which drivers apply to `mechanicalposition` or not. The events are those of an image scale change on
+  guide start (#255): the `Alert` "The rotator does not tell how the camera has turned since the last calibration. A
+  new calibration is made before guiding starts.", then `StartCalibration` … `CalibrationComplete`, `StartGuiding` and
+  one `SettleDone`. `guiding_assistant_start` cannot calibrate, and fails then as it does after an image scale change;
+  that error text now names both causes. As after an image scale change, the star was picked before this is known,
+  so one near the edge can leave the frame while calibrating.
+- When the rotator's angle cannot be read as guiding starts, guiding goes on with the calibration as it is, with the
+  `Alert` "The rotator angle could not be read. If the rotator has turned since the last calibration, recalibration is
+  needed." The failed read turned the calibration before.
+- A turn now goes the right way when the guide view is not mirrored (a second guide chip with no prism, #357). The
+  calibration tells which it is, if the mount reports its position; otherwise a mirrored view is assumed, as before.
+- `set_rotator_reversed` now says only that the rotator counts the other way, not that the view is unmirrored. A
+  `true` set in an older version keeps its old meaning, and sending `true` again does not change that; `false` and
+  then `true` does. A change of it since the calibration makes the next `guide` calibrate, with the first `Alert` above.
+- "Rotator pos" in the guide log is the mechanical angle.
+
+ARA: no code change needed; it does nothing on an `Alert`. Allow for a calibration
+in the time a `guide` with `recalibrate: false` may take. Do not send `set_rotator_reversed` true for an unmirrored view.
+
+## 2026-12-31 — star drift, lost frames and failed pulses in a calibration (#349)
+
+No new method, event or field. The RA angle and rate now come from a fit over the West and East legs that takes the
+star's drift out, and the Dec ones from the North leg less that drift; the Dec rate is that of the move square to RA.
+A Dec axis that does not move fails the calibration (`CalibrationFailed`) even when the star drifts.
+
+- A pulse the mount refuses (it answers with an error, or the request cannot reach it) is sent again, with no
+  `Calibrating` event for it. The 10th refusal in a row ends the calibration: `CalibrationFailed` with `Reason`
+  "Calibration failed: the mount's guide pulses keep failing" and an `Alert` with the same text. The PulseGuide `Alert`
+  at the first failure comes as before.
+- A pulse that may have run is counted as sent, as before, and not sent again: `IsPulseGuiding` still true over 2 s past
+  its end, or its reply timed out, was lost or was a proxy's 502 or 504. It raises the PulseGuide `Alert` too, and the calibration goes on.
+- When more than 10 frames are lost over the West and East legs, or over the North leg, the star goes back and that leg
+  is measured again, once at most. `Calibrating` then has `East` (or `South`) steps back and `West` (or `Backlash` and
+  `North`) steps from 0 again, and the calibration takes up to that much longer.
+- With fast recenter the East leg takes at least 4 pulses (or as many as the West leg, if fewer), so a calibration may
+  have one or two more `East` steps.
+- The guide log's "West calibration complete" line comes after the East steps, with the values stored.
+
+ARA: no code change. The new `Reason` is one more failed calibration.
+
+## 2026-12-31 — a Dec backlash result its own trial does not confirm is `aborted` (#350)
+
+No new method, field or value. The backlash test read too low, and reported a result as `valid` although its trial
+pulse had just missed.
+
+- A test whose trial pulses end more than 2 arc-sec from where the North moves began, and further than a steady mount can
+  (South up to 5 % faster or slower than North, and its uneven steps) or after it stuck again, now ends with `state` `done` and `backlash_result` `aborted`, in `guiding_assistant_get_status` and `GuidingAssistantDone`.
+  As for any aborted test there is then no `backlash_ms`, `backlash_sigma_ms` or `backlash_px`, and `recommendations`
+  has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1.
+- After any `aborted` test `backlash_status` stays in the result and says why: here "Test correction did not bring the
+  star back - result not reliable". It was only there while the test ran.
+- A result with an uncertainty over half a pulse is `aborted` too. Poor seeing with short pulses can do that to a good
+  mount, so `backlash_status` then says "Dec movements too erratic or seeing too poor - test failed".
+- A mount that moves less per pulse South than North no longer has the difference counted as backlash.
+- `backlash_ms` is higher than before for the same mount (300 ms where it said 75), and `backlash_sigma_ms` larger.
+
+ARA: no code change; it applies the compensation only when `recommendations.dec_backlash_ms` is there. It should not
+take a finished assistant run without a backlash value for an error.
+
 ## 2026-12-31 — the camera reconnects during a PA session (#371, amends #104)
 
 No new method, field or event. The background connect retry no longer waits for a `set_pa_session` lease to end when the

@@ -58,7 +58,7 @@ public:
     bool Connect() override;
     bool Disconnect() override;
     wxString Name() const override;
-    float Position() const override;
+    RotatorAngle Position() const override;
 };
 
 class AlpacaRotatorFactory
