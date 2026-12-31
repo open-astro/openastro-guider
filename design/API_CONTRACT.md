@@ -1484,9 +1484,10 @@ camera is back. Until then `capture_single_frame` is refused with "cannot captur
 connected". The mount and the rotator wait for the end of the lease as before, and `set_connected` is still refused. A
 camera the user disconnected is not retried.
 
-ARA: its adjustment phase asks for the picture again every few seconds, so it goes on after a camera drop without a code
-change. A drop while the first pictures are solved still ends the routine: the first retry comes after 15 s, and ARA asks
-three times without a delay. Waiting for `EquipmentReconnected` there would keep it going.
+ARA: no code change needed. Since openastro-ara#2334 it ends the lease while it waits for a dropped guide camera and takes
+it again afterwards, because the guider did not look for the camera during one. That keeps working. An ARA without that
+change now gets its camera back during the lease too, but a drop while its first pictures are solved still ends the
+routine: it asks three times without a delay, and the first retry comes after 15 s.
 
 ## 2026-12-31 — the last frame of a capture during a full pause (#370)
 
