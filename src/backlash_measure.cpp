@@ -132,8 +132,9 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
     double readAt = steps == south.size() - 1 ? (1. - share) * (1. - share) : 1. + share * share;
     StepScatter scatter = ScatterOf(north, rawStep);
     double variance = scatter.position * (1. + share * share + readAt) +
-        scatter.motion * (std::max(moved - WHOLE_STEPS, 0.) + WHOLE_STEPS * (1. - share) * (1. - share) +
-                          (rateSteps - WHOLE_STEPS) * share * share);
+        scatter.motion *
+            (std::max(moved - WHOLE_STEPS, 0.) + WHOLE_STEPS * (1. - share) * (1. - share) +
+             (rateSteps - WHOLE_STEPS) * share * share);
     m.sigmaPx = std::sqrt(variance);
     m.sigmaMs = m.sigmaPx / m.northRate;
 

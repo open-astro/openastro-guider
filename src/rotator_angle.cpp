@@ -55,7 +55,8 @@ static bool HasNoMechanicalAngle(RotatorProperties& rotator, long errorCode)
     constexpr int FIRST_VERSION_WITH_IT = 3; // IRotatorV3
     int version = 0;
     return AlpacaErrors::MeansUnsupported(errorCode) ||
-        (errorCode < 0 && rotator.GetInt("interfaceversion", &version, &errorCode) && version > 0 && version < FIRST_VERSION_WITH_IT);
+        (errorCode < 0 && rotator.GetInt("interfaceversion", &version, &errorCode) && version > 0 &&
+         version < FIRST_VERSION_WITH_IT);
 }
 
 RotatorAngle ReadRotatorAngle(RotatorProperties& rotator)

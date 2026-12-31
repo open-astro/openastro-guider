@@ -451,8 +451,8 @@ bool CalibrationRun::MeasureNorthLeg(const Frame& frame, const Settings& s, Sink
     }
 
     const double raDrift = (m_driftX * std::cos(m_measured.xAngle) + m_driftY * std::sin(m_measured.xAngle)) * elapsedMs;
-    const Pt raDriftKept = Pt::At(northEnd.x + raDrift * std::cos(m_measured.xAngle),
-                                  northEnd.y + raDrift * std::sin(m_measured.xAngle));
+    const Pt raDriftKept =
+        Pt::At(northEnd.x + raDrift * std::cos(m_measured.xAngle), northEnd.y + raDrift * std::sin(m_measured.xAngle));
 
     m_measured.yAngle = s.assumeOrthogonal ? squareAngle : yAngle;
     m_measured.yAngleRaDriftKept = s.assumeOrthogonal ? squareAngle : Angle(raDriftKept, m_calibrationStartingLocation);
