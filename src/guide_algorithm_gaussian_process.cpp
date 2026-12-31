@@ -44,6 +44,7 @@
 #include "guide_algorithm_gaussian_process.h"
 #include "gaussian_process_guider.h"
 #include "guide_algorithm_gp_params.h"
+#include "image_scale.h"
 
 #include <ctime>
 
@@ -668,14 +669,14 @@ void GuideAlgorithmGaussianProcess::GuidingStarted()
         prev_side == guiding_pier_side_)
     {
         const double SECONDS_PER_HOUR = 60. * 60.;
-        const double SIDEREAL_SECONDS_PER_SEC = 0.9973;
 
         // Calculate ra shift, handling 0/24 boundary.
         // An increase in RA corresponds to a negative shift in "gear
         // time", i.e., an increase in RA means the worm moved
         // backwards relative to ordinary tracking
         ra_offset = norm(prev_ra - guiding_ra_, -12., 12.);
-        ra_offset *= SECONDS_PER_HOUR / SIDEREAL_SECONDS_PER_SEC; // RA hours to SI seconds
+        // RA hours to SI seconds: an hour of RA is 15 degrees of the worm wheel, which turns at the sidereal rate
+        ra_offset *= 15. * SECONDS_PER_HOUR / image_scale::SIDEREAL_ARCSEC_PER_SEC;
 
         double elapsed_time = std::chrono::duration<double>(now - guiding_stopped_time_).count();
         double worm_offset = elapsed_time + ra_offset;

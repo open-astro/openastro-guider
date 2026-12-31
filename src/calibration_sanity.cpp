@@ -85,7 +85,7 @@ Result Classify(const Input& in)
     {
         // RA/Dec rates should be related by cos(dec) but don't check if Dec is too high or Dec guiding is disabled.  Also
         // don't check if DecComp is disabled because a Sitech controller might be monkeying around with the apparent rates
-        if (in.declination != UNKNOWN_DEC && in.yRate != RATE_UNCALIBRATED && std::fabs(in.declination) <= in.decCompLimit &&
+        if (in.declination != UNKNOWN_DEC && in.yRate != RATE_UNCALIBRATED && std::fabs(in.declination) <= in.rateCheckMaxDec &&
             in.decCompEnabled)
         {
             double expectedRatio = std::cos(in.declination);

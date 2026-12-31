@@ -1115,42 +1115,36 @@ void Mount::AdjustCalibrationForScopePointing()
     // compensate RA guide rate for declination if the declination changed and we know both the
     // calibration declination and the current declination.  This must be done after all other adjustments that may
     // update the calibration data in the registry.  The adjusted x_Rate is never persisted
-    // A Dec that moved by no more than a driver's rounding has not changed, and above the Dec comp limit only a move
-    // that changes the RA rate by more than 5% needs a new calibration (#157): calibration_transform::DecideDecComp.
-    bool deccomp = false;
-
-    switch (finish.decComp)
+    // A Dec that moved by no more than a driver's rounding has not changed (#157), and a calibration made far from the
+    // equator is compensated up to the Dec comp limit but still alerts (#357): calibration_transform::DecideDecComp.
+    if (finish.decCompensated)
     {
-    case calibration_transform::DecComp::Alert:
-        // avoid division by zero and gross errors.  If the user didn't calibrate
-        // somewhere near the celestial equator, we don't do this
-        Debug.AddLine("skipping Dec comp: initial calibration too far from equator");
-        pFrame->Alert(_("Calibration was too far from equator, recalibration is needed."));
-        break;
-    case calibration_transform::DecComp::Compensate:
-        if (!finish.decCompensated)
-        {
-            Debug.AddLine("skipping Dec comp: Dec Comp not enabled");
-        }
-        else
-        {
-            // Don't do a full dec comp too close to pole - xRate will become a huge number and will cause problems downstream:
-            // finish.clampedDeclination is held within +-89 deg
-            m_xRate = finish.xRate;
-            deccomp = true;
+        // Don't do a full dec comp too close to pole - xRate will become a huge number and will cause problems downstream:
+        // finish.clampedDeclination is held within +-89 deg
+        m_xRate = finish.xRate;
 
-            Debug.Write(wxString::Format("Dec comp: XRate %.3f -> %.3f for dec %.1f -> dec %.1f\n", m_cal.xRate * 1000.0,
-                                         m_xRate * 1000.0, degrees(m_cal.declination), degrees(finish.clampedDeclination)));
-        }
-        break;
-    case calibration_transform::DecComp::None:
-        if (m_cal.declination != UNKNOWN_DECLINATION && newDeclination != UNKNOWN_DECLINATION &&
-            newDeclination != m_cal.declination)
-            Debug.Write(wxString::Format("skipping Dec comp: dec %.4f -> dec %.4f is not a meaningful change\n",
-                                         degrees(m_cal.declination), degrees(newDeclination)));
-        break;
+        Debug.Write(wxString::Format("Dec comp: XRate %.3f -> %.3f for dec %.1f -> dec %.1f\n", m_cal.xRate * 1000.0,
+                                     m_xRate * 1000.0, degrees(m_cal.declination), degrees(finish.clampedDeclination)));
     }
-    if (!deccomp && m_xRate != m_cal.xRate)
+    else if (finish.decComp.compensate)
+        Debug.AddLine("skipping Dec comp: Dec Comp not enabled");
+    else if (finish.decComp.alert)
+        Debug.AddLine("skipping Dec comp: initial calibration too far from equator");
+    else if (m_cal.declination != UNKNOWN_DECLINATION && newDeclination != UNKNOWN_DECLINATION &&
+             newDeclination != m_cal.declination)
+        Debug.Write(wxString::Format("skipping Dec comp: dec %.4f -> dec %.4f is not a meaningful change\n",
+                                     degrees(m_cal.declination), degrees(newDeclination)));
+
+    if (finish.decComp.alert)
+    {
+        if (finish.decCompensated)
+            pFrame->Alert(_("Calibration was made far from the equator. The RA guide rate has been adjusted for the current "
+                            "declination, but recalibration is recommended."));
+        else
+            pFrame->Alert(_("Calibration was too far from equator, recalibration is needed."));
+    }
+
+    if (!finish.decCompensated && m_xRate != m_cal.xRate)
     {
         Debug.Write(wxString::Format("No dec comp, asserted base xRate %.3f\n", m_cal.xRate * 1000.0));
         m_xRate = m_cal.xRate;

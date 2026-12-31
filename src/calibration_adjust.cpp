@@ -225,7 +225,7 @@ PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclinatio
     f.decComp = calibration_transform::DecideDecComp(calDec, nowDec, decCompLimit);
     f.clampedDeclination = newDeclination;
     f.xRate = cal.xRate;
-    if (f.decComp == calibration_transform::DecComp::Compensate && decCompEnabled)
+    if (f.decComp.compensate && decCompEnabled)
     {
         // Don't do a full dec comp too close to pole - xRate will become a huge number and will cause problems downstream
         f.clampedDeclination = std::max(Radians(-89.0), std::min(Radians(89.0), newDeclination));

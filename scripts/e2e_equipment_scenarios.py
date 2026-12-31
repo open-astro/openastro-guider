@@ -806,7 +806,7 @@ def scenario_camera_change_mount_off(lane, args):
 # --- #115 N4: the headless image-scale adjustments (MyFrame::HandleImageScaleChange ->
 # MyFrame::MakeImageScaleAdjustments / DetermineGuideSpeed, which S4.1 moved out of AdvancedDialog)
 
-SIDEREAL_SECS_PER_SEC = 0.9973  # image_scale::SiderealRateFromGuideSpeed (src/image_scale.h) and Scope::ValidGuideRates
+SIDEREAL_ARCSEC_PER_SEC = 360 * 3600 / 86164.0905  # image_scale::SIDEREAL_ARCSEC_PER_SEC (src/image_scale.h)
 DEFAULT_GUIDE_SPEED = 0.5  # DetermineGuideSpeed's value when it has nothing better
 SCALE_STEP_LINE = r"Cal step-size changed from (\d+) ms to (\d+) ms"
 # MakeImageScaleAdjustments's first line, and its line when there is no scope or camera: never written on the
@@ -820,7 +820,7 @@ BINNING_LINE = r"Binning (\d+) -> (\d+), rates \(([\d.]+), ([\d.]+)\) -> \(([\d.
 
 def sidereal_multiple(rate_x):
     """SiderealRateFromGuideSpeed of a guide rate of rate_x * 15"/s, as the mount reports it in deg/s."""
-    return rate_x * 15.0 / (15.0 * SIDEREAL_SECS_PER_SEC)
+    return rate_x * 15.0 / SIDEREAL_ARCSEC_PER_SEC
 
 
 def calibration_step_ms(guide_speed, pixel_um=FAKE_PIXEL_UM, focal_mm=FOCAL_MM, binning=1):

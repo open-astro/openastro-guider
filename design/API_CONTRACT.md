@@ -1486,3 +1486,19 @@ RA, and the measured Dec angle says only which side Dec is on.
   12.5° off square is unchanged.
 
 ARA: no code change.
+
+## 2026-12-31 — a calibration made above Dec 60° is compensated (#357)
+
+No API change. Guiding with a calibration made above Dec 60° used its RA rate as measured at any
+other Dec: calibrated at 70° and guiding at the equator, RA pulses were 2.9 times too long. This
+replaces the 60° limit described under #157 above.
+
+- A calibration made at up to Dec 85° now has its RA rate scaled by cos(Dec now) / cos(calibration
+  Dec), as below 60°, when Dec compensation is on. Above 85° the rate is still used as measured.
+- The `Alert` is raised in the same cases as before (calibration above 60°, RA rate changed by more
+  than 5%). When the rate was scaled its text is new: "Calibration was made far from the equator. The
+  RA guide rate has been adjusted for the current declination, but recalibration is recommended."
+  When it was not (above 85°, or Dec compensation off) it is still "Calibration was too far from
+  equator, recalibration is needed."
+
+ARA: no code change, unless it matches the `Alert` text.

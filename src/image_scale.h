@@ -27,11 +27,13 @@ static inline double PercentChange(double oldVal, double newVal)
         return 100. * std::fabs(1. - newVal / oldVal);
 }
 
+// The sidereal rate in arc-sec per (SI) second: 360 degrees in a sidereal day of 86164.0905 s
+constexpr double SIDEREAL_ARCSEC_PER_SEC = 360. * 3600. / 86164.0905; // 15.0411
+
 // A mount guide speed in degrees/sec as a multiple of the sidereal rate
 static inline double SiderealRateFromGuideSpeed(double guideSpeed)
 {
-    double const siderealSecsPerSec = 0.9973;
-    return guideSpeed * 3600.0 / (15.0 * siderealSecsPerSec);
+    return guideSpeed * 3600.0 / SIDEREAL_ARCSEC_PER_SEC;
 }
 } // namespace image_scale
 

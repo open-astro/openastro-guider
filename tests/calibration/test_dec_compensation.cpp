@@ -1,15 +1,16 @@
 // Unit tests for the Dec compensation decision in src/calibration_transform.cpp,
 // extracted from Mount::AdjustCalibrationForScopePointing (#157). Every entry to
 // Guiding asks it what to do with the RA rate for the Dec the scope now points at:
-// nothing, scale the RA rate by cos(Dec now) / cos(calibration Dec), or, for a
-// calibration made above the 60 deg Dec comp limit, raise the "Calibration was too
-// far from equator" alert.
+// nothing, scale the RA rate by cos(Dec now) / cos(calibration Dec) up to the Dec comp
+// limit of 85 deg, and, for a calibration made above 60 deg, alert that a new one is
+// wanted. Until #357 the limit was 60 deg too, and a calibration above it was used at
+// any other Dec with the RA rate as measured.
 //
 // The guider recalibrates on every new target, so the usual case is a calibration
 // that has just completed and a Dec reading that has moved by a driver's rounding
-// or the calibration's residual. That must not alert, and below the limit it
-// changes the RA rate by so little that it is left alone. A real move must still
-// compensate below the limit and alert above it.
+// or the calibration's residual. That must not alert, and it changes the RA rate by so
+// little that it is left alone. A real move must compensate below the limit, and alert
+// from a calibration above 60 deg.
 
 #include <gtest/gtest.h>
 
@@ -25,7 +26,7 @@ namespace
 {
 
 // Scope::DEC_COMP_LIMIT, spelled as scope.cpp spells it
-const double DEC_COMP_LIMIT = M_PI / 2.0 * 2.0 / 3.0;
+const double DEC_COMP_LIMIT = 85.0 * M_PI / 180.0;
 
 double Rad(double deg)
 {
@@ -52,16 +53,9 @@ double DecForRateRatio(double calDeg, double ratio)
 
 const char *Name(DecComp d)
 {
-    switch (d)
-    {
-    case DecComp::None:
-        return "None";
-    case DecComp::Compensate:
-        return "Compensate";
-    case DecComp::Alert:
-        return "Alert";
-    }
-    return "?";
+    if (d.compensate)
+        return d.alert ? "Compensate+Alert" : "Compensate";
+    return d.alert ? "Alert" : "None";
 }
 
 } // namespace
@@ -73,38 +67,63 @@ TEST(DecComp, FreshHighDecCalibrationIgnoresDecJitter)
     EXPECT_STREQ(Name(Decide(80., 80.001)), "None");
     EXPECT_STREQ(Name(Decide(80., 79.999)), "None");
 
-    // Anywhere above the limit, north or south, a change under the 0.02 deg floor
+    // Anywhere above 60, north or south, a change under the 0.02 deg floor
     for (double cal : { 61., 70., 80., 85., 87., -70., -80. })
         for (double d : { 0.001, -0.001, 0.019, -0.019 })
             EXPECT_STREQ(Name(Decide(cal, cal + d)), "None") << "cal " << cal << " moved " << d;
 }
 
-TEST(DecComp, RealMoveFromHighDecCalibrationAlerts)
+TEST(DecComp, RealMoveFromHighDecCalibrationCompensatesAndAlerts)
 {
-    // The issue's other case: a calibration at 70 used at 75 has the wrong RA rate.
-    EXPECT_STREQ(Name(Decide(70., 75.)), "Alert");
-    EXPECT_STREQ(Name(Decide(75., 70.)), "Alert");
-    EXPECT_STREQ(Name(Decide(-70., -75.)), "Alert");
-    EXPECT_STREQ(Name(Decide(80., 79.)), "Alert"); // RA rate +10%
-    EXPECT_STREQ(Name(Decide(80., 40.)), "Alert");
-    EXPECT_STREQ(Name(Decide(70., 0.)), "Alert");
+    // A calibration at 70 used at 75 has the wrong RA rate: it is scaled, and a new one asked for.
+    EXPECT_STREQ(Name(Decide(70., 75.)), "Compensate+Alert");
+    EXPECT_STREQ(Name(Decide(75., 70.)), "Compensate+Alert");
+    EXPECT_STREQ(Name(Decide(-70., -75.)), "Compensate+Alert");
+    EXPECT_STREQ(Name(Decide(80., 79.)), "Compensate+Alert"); // RA rate +10%
+    EXPECT_STREQ(Name(Decide(80., 40.)), "Compensate+Alert");
+}
+
+TEST(DecComp, CalibratedAt70GuidingAtTheEquatorHasTheRightPulseLength)
+{
+    // #357: uncompensated, the RA pulses were 2.9 times too long (1 / cos 70)
+    EXPECT_STREQ(Name(Decide(70., 0.)), "Compensate+Alert");
+    double const measured = std::cos(Rad(70.)); // the RA rate at 70, for 1 at the equator
+    EXPECT_NEAR(CompensatedRaRate(measured, Rad(70.), Rad(0.)), 1.0, 1e-12);
+}
+
+TEST(DecComp, CalibratedAt61GuidingAt85HasTheRightPulseLength)
+{
+    // #357: uncompensated, the RA pulses were 5.6 times too short (cos 61 / cos 85)
+    EXPECT_STREQ(Name(Decide(61., 85.)), "Compensate+Alert");
+    double const measured = std::cos(Rad(61.));
+    EXPECT_NEAR(CompensatedRaRate(measured, Rad(61.), Rad(85.)), std::cos(Rad(85.)), 1e-12);
 }
 
 TEST(DecComp, HighDecAlertsOnlyWhenTheRaRateChangesOverFivePercent)
 {
-    // Above the limit the calibration's RA rate is used as measured; a move that
-    // changes it by 4% keeps it, one that changes it by 6% asks for a calibration.
-    // Toward the pole (rate falls) and toward the equator (rate rises).
-    for (double cal : { 65., 70., 80., 85., -80. })
+    // A move that changes the calibration's RA rate by 4% does not ask for a calibration, one that
+    // changes it by 6% does. Toward the pole (rate falls) and toward the equator (rate rises).
+    // Up to the limit both compensate; above it neither does.
+    for (double cal : { 65., 70., 80., 84.9, 85.1, 87., -80., -87. })
     {
-        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 0.96))), "None") << "cal " << cal;
-        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 0.94))), "Alert") << "cal " << cal;
-        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 1.04))), "None") << "cal " << cal;
-        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 1.06))), "Alert") << "cal " << cal;
+        bool const comp = std::fabs(cal) < 85.;
+        const char *const small = comp ? "Compensate" : "None";
+        const char *const large = comp ? "Compensate+Alert" : "Alert";
+        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 0.96))), small) << "cal " << cal;
+        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 0.94))), large) << "cal " << cal;
+        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 1.04))), small) << "cal " << cal;
+        EXPECT_STREQ(Name(Decide(cal, DecForRateRatio(cal, 1.06))), large) << "cal " << cal;
     }
     // At Dec 80 that is about half a degree.
-    EXPECT_STREQ(Name(Decide(80., 80.25)), "None");
-    EXPECT_STREQ(Name(Decide(80., 80.6)), "Alert");
+    EXPECT_STREQ(Name(Decide(80., 80.25)), "Compensate");
+    EXPECT_STREQ(Name(Decide(80., 80.6)), "Compensate+Alert");
+}
+
+TEST(DecComp, AboveTheLimitAlertsAndKeepsTheRate)
+{
+    EXPECT_STREQ(Name(Decide(86., 0.)), "Alert");
+    EXPECT_STREQ(Name(Decide(-86., 60.)), "Alert");
+    EXPECT_STREQ(Name(Decide(89., 80.)), "Alert");
 }
 
 TEST(DecComp, NearThePoleTheFloorStillHoldsJitter)
@@ -115,10 +134,10 @@ TEST(DecComp, NearThePoleTheFloorStillHoldsJitter)
     EXPECT_STREQ(Name(Decide(89.9, 89.87)), "Alert");
 }
 
-TEST(DecComp, BelowLimitCompensatesRealMoves)
+TEST(DecComp, BelowSixtyCompensatesRealMovesWithoutAnAlert)
 {
-    // Unchanged below the limit: a Dec that moved scales the RA rate, however little
-    // the scale, and also when the scope is now above the limit.
+    // A Dec that moved scales the RA rate, however little the scale, and also when the
+    // scope is now above 60 or above the limit.
     EXPECT_STREQ(Name(Decide(0., 0.5)), "Compensate");
     EXPECT_STREQ(Name(Decide(0., -0.03)), "Compensate");
     EXPECT_STREQ(Name(Decide(0., 15.)), "Compensate");
@@ -127,13 +146,14 @@ TEST(DecComp, BelowLimitCompensatesRealMoves)
     EXPECT_STREQ(Name(Decide(-30., -45.)), "Compensate");
     EXPECT_STREQ(Name(Decide(59., 59.1)), "Compensate");
     EXPECT_STREQ(Name(Decide(40., 75.)), "Compensate");
+    EXPECT_STREQ(Name(Decide(40., 88.)), "Compensate");
 }
 
 TEST(DecComp, BelowLimitJitterKeepsTheCalibrationRate)
 {
     // Before #157 these compensated too. Leaving them alone keeps the calibration's
-    // RA rate, which differs from the compensated one by less than 0.07% even at the
-    // limit: far inside what a calibration measures.
+    // RA rate, which differs from the compensated one by less than 0.07% up to Dec 60 and
+    // under 0.5% at the limit: far inside what a calibration measures.
     struct Case
     {
         double cal, now;
@@ -144,6 +164,8 @@ TEST(DecComp, BelowLimitJitterKeepsTheCalibrationRate)
         EXPECT_STREQ(Name(Decide(c.cal, c.now)), "None") << c.cal << " -> " << c.now;
         EXPECT_LT(std::fabs(CompensatedRaRate(1.0, Rad(c.cal), Rad(c.now)) - 1.0), 0.0007) << c.cal << " -> " << c.now;
     }
+    EXPECT_STREQ(Name(Decide(85., 84.981)), "None");
+    EXPECT_LT(std::fabs(CompensatedRaRate(1.0, Rad(85.), Rad(84.981)) - 1.0), 0.005);
 }
 
 TEST(DecComp, SameDecIsNone)
@@ -168,10 +190,17 @@ TEST(DecComp, UnknownDecIsNone)
 
 TEST(DecComp, LimitItselfCompensates)
 {
-    // |cal Dec| > limit alerts, as before: a calibration at exactly the limit compensates.
-    EXPECT_STREQ(Name(DecideDecComp(DEC_COMP_LIMIT, DEC_COMP_LIMIT + Rad(5.), DEC_COMP_LIMIT)), "Compensate");
-    EXPECT_STREQ(Name(DecideDecComp(-DEC_COMP_LIMIT, -DEC_COMP_LIMIT - Rad(5.), DEC_COMP_LIMIT)), "Compensate");
-    EXPECT_STREQ(Name(DecideDecComp(DEC_COMP_LIMIT + Rad(0.1), DEC_COMP_LIMIT + Rad(5.1), DEC_COMP_LIMIT)), "Alert");
+    // a calibration at exactly the limit compensates, one 0.1 deg above it does not
+    EXPECT_STREQ(Name(DecideDecComp(DEC_COMP_LIMIT, DEC_COMP_LIMIT - Rad(5.), DEC_COMP_LIMIT)), "Compensate+Alert");
+    EXPECT_STREQ(Name(DecideDecComp(-DEC_COMP_LIMIT, -DEC_COMP_LIMIT + Rad(5.), DEC_COMP_LIMIT)), "Compensate+Alert");
+    EXPECT_STREQ(Name(DecideDecComp(DEC_COMP_LIMIT + Rad(0.1), DEC_COMP_LIMIT - Rad(4.9), DEC_COMP_LIMIT)), "Alert");
+}
+
+TEST(DecComp, SixtyItselfDoesNotAlert)
+{
+    EXPECT_STREQ(Name(Decide(DEC_COMP_ALERT_DEG, 0.)), "Compensate");
+    EXPECT_STREQ(Name(Decide(-DEC_COMP_ALERT_DEG, 0.)), "Compensate");
+    EXPECT_STREQ(Name(Decide(DEC_COMP_ALERT_DEG + 0.1, 0.)), "Compensate+Alert");
 }
 
 TEST(DecComp, CompensatedRaRateScalesByCosine)

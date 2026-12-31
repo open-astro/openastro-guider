@@ -150,8 +150,8 @@ struct PointingFinish
     double rotatorDeltaDeg = 0.; // the move, for Rotate
     double xAngle = 0.; // the rotated angles, for Rotate
     double yAngle = 0.;
-    calibration_transform::DecComp decComp = calibration_transform::DecComp::None;
-    bool decCompensated = false; // Compensate with Dec comp enabled: xRate is the compensated rate
+    calibration_transform::DecComp decComp;
+    bool decCompensated = false; // decComp.compensate with Dec comp enabled: xRate is the compensated rate
     double clampedDeclination = 0.; // the Dec the compensation used, held within +-89 deg
     double xRate = 0.; // the RA rate to guide with: compensated, or the calibration's
 };

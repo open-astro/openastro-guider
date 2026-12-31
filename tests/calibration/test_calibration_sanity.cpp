@@ -15,8 +15,6 @@ using namespace calibration_sanity;
 namespace
 {
 
-const double DEC_COMP_LIMIT = M_PI / 2.0 * 2.0 / 3.0; // Scope::DEC_COMP_LIMIT
-
 double Rad(double deg)
 {
     return deg * M_PI / 180.;
@@ -37,7 +35,7 @@ Input Clean()
     in.decGuideSpeed = 0.002;
     in.imageScale = 1.93;
     in.decCompEnabled = true;
-    in.decCompLimit = DEC_COMP_LIMIT;
+    in.rateCheckMaxDec = Rad(60.); // calibration_transform::DEC_COMP_ALERT_DEG
     return in;
 }
 

@@ -41,9 +41,10 @@ TEST(PercentChange, OldValueNearZeroIsOneHundredTimesTheNewValue)
 
 TEST(SiderealRateFromGuideSpeed, MultipleOfSidereal)
 {
-    // 15 arc-sec per sidereal second, 0.9973 sidereal seconds per second
-    double const sidereal = 15.0 * 0.9973 / 3600.0;
-    EXPECT_DOUBLE_EQ(SiderealRateFromGuideSpeed(sidereal), 1.0);
-    EXPECT_DOUBLE_EQ(SiderealRateFromGuideSpeed(sidereal / 2), 0.5);
+    // #357: 15 arc-sec per sidereal second, and 1.0027379 sidereal seconds per second. It was 14.96
+    EXPECT_NEAR(image_scale::SIDEREAL_ARCSEC_PER_SEC, 15.0 * 1.00273791, 1e-6);
+    double const sidereal = 15.0410686 / 3600.0;
+    EXPECT_NEAR(SiderealRateFromGuideSpeed(sidereal), 1.0, 1e-7);
+    EXPECT_NEAR(SiderealRateFromGuideSpeed(sidereal / 2), 0.5, 1e-7);
     EXPECT_DOUBLE_EQ(SiderealRateFromGuideSpeed(0.), 0.);
 }

@@ -35,8 +35,10 @@
 
 #include "backlash_comp.h"
 #include "calibration_sanity.h"
+#include "calibration_transform.h"
 #include "calstep_dialog.h"
 #include "image_math.h"
+#include "image_scale.h"
 #include "socket_server.h"
 
 #include <wx/textfile.h>
@@ -84,8 +86,10 @@ static_assert(guide_move_plan::ALGO_RESULT == MOVEOPT_ALGO_RESULT && guide_move_
               guide_move_plan::USE_BLC == MOVEOPT_USE_BLC && guide_move_plan::GRAPH == MOVEOPT_GRAPH &&
               guide_move_plan::MANUAL == MOVEOPT_MANUAL);
 
-// enable dec compensation when calibration declination is less than this
-const double Scope::DEC_COMP_LIMIT = M_PI / 2.0 * 2.0 / 3.0; // 60 degrees
+// Enable dec compensation when calibration declination is no more than this. Without it a calibration
+// at Dec 70 sends RA pulses 2.9 times too long at the equator (#357). Closer to the pole the RA rate
+// it would scale from depends too much on the exact Dec: at 85 a Dec 0.5 deg wrong is 10% of the rate.
+const double Scope::DEC_COMP_LIMIT = 85.0 * M_PI / 180.0;
 const double Scope::DEFAULT_MOUNT_GUIDE_SPEED = 0.5;
 
 Scope::Scope()
@@ -702,7 +706,7 @@ void Scope::SanityCheckCalibration(const Calibration& oldCal, const CalibrationD
     in.oldYRate = oldCal.yRate;
     in.oldImageScale = oldDetails.imageScale;
     in.decCompEnabled = DecCompensationEnabled();
-    in.decCompLimit = Scope::DEC_COMP_LIMIT;
+    in.rateCheckMaxDec = radians(calibration_transform::DEC_COMP_ALERT_DEG);
 
     calibration_sanity::Result check = calibration_sanity::Classify(in);
     m_lastCalibrationIssue = (CalibrationIssueType) check.issue;
@@ -808,10 +812,9 @@ void Scope::CheckCalibrationDuration(int currDuration)
 
     double raSpd;
     double decSpd;
-    double const siderealSecsPerSec = 0.9973;
     bool haveRates = !pPointingSource->GetGuideRates(&raSpd, &decSpd); // units of degrees/sec as in ASCOM
 
-    double currSpdX = raSpd * 3600.0 / (15.0 * siderealSecsPerSec); // multiple of sidereal
+    double currSpdX = image_scale::SiderealRateFromGuideSpeed(raSpd); // multiple of sidereal
 
     // Don't check the step size on very first calibration and don't adjust if the reported mount guide speeds are bogus
     if (!haveRates || calDetails.raGuideSpeed <= 0)
@@ -1303,16 +1306,19 @@ PierSide Scope::SideOfPier()
 // Sanity check that guide speeds reported by mount are sensible
 bool Scope::ValidGuideRates(double RAGuideRate, double DecGuideRate)
 {
-    double const siderealSecsPerSec = 0.9973;
+    // multiples of sidereal. The low bound leaves room for a mount that takes sidereal as 15"/s and
+    // reports 0.1x as 1.5"/s, which is 0.0997x
+    double const minSpd = 0.09;
+    double const maxSpd = 1.2;
     double spd;
     bool err = false;
 
-    spd = RAGuideRate * 3600.0 / (15.0 * siderealSecsPerSec);
-    if (spd > 0.1 && spd < 1.2)
+    spd = image_scale::SiderealRateFromGuideSpeed(RAGuideRate);
+    if (spd > minSpd && spd < maxSpd)
     {
-        spd = DecGuideRate * 3600.0 / (15.0 * siderealSecsPerSec);
+        spd = image_scale::SiderealRateFromGuideSpeed(DecGuideRate);
         if (spd != -1.0) // RA-only tracking devices
-            if (spd < 0.1 || spd > 1.2)
+            if (spd < minSpd || spd > maxSpd)
                 err = true;
     }
     else

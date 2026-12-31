@@ -82,7 +82,7 @@ struct Input
     double oldImageScale = 0.;
 
     bool decCompEnabled = true; // Mount::DecCompensationEnabled()
-    double decCompLimit = 0.; // Scope::DEC_COMP_LIMIT
+    double rateCheckMaxDec = 0.; // calibration_transform::DEC_COMP_ALERT_DEG, in radians
 };
 
 struct Result
