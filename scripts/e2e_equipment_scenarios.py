@@ -45,6 +45,9 @@ the gear lane, on a fake that answers ImageBytes (no calibration but the camera-
                           step and MinMoves reset for bin 2 and the calibration cleared; the same guide then
                           calibrates at bin 2 before it guides and settles (#255). Runs after the scenarios that
                           calibrate, as it leaves that bin 2 calibration saved
+  rotator sync, turn and  #346: a saved calibration with the sky angle older versions stored is calibrated again,
+  old saved calibration   once, by the next guide; then a sync by 180 deg leaves the calibration alone and a turn
+                          by 20 deg turns it. Needs the calibration of the scenario before
   set_alpaca_server       with nothing connected, the mount wanted by the #104 retry and the camera disconnected by
   carry                   the user: the Alpaca selections follow the new server, the mount is tried there at once
                           and the camera is not; back on the fake, the mount reconnects at once
@@ -1046,6 +1049,65 @@ def scenario_binning_change(lane, args):
         cli.call("set_profile_setup", dict(QUICK_CALIBRATION, software_binning=1))
         cli.call("set_connected", {"connected": True}, timeout=60)
     return "; ".join(out)
+
+
+def scenario_rotator(lane, args):
+    """#346: the guider follows the rotator's mechanical angle, so a plate-solve sync is not a turn. A calibration saved
+    by an older version holds the sky angle, which cannot be compared: the guide makes a new calibration first."""
+    cli, fake = lane.cli, lane.fake
+    pid = cli.call("get_profile")["id"]
+    kind_line = r"Rotator angle \S+, the calibration's (\S+): turn unknown, clearing calibration"
+    turn_line = r"New rotator position .* delta = (\S+) deg"
+
+    def guide_kept(calibrations):
+        """guide without recalibrate, to a settled guider; it must calibrate that many times. The xAngle and the
+        request's debug log."""
+        lane.debug.mark()
+        start = cli.mark()
+        e2e.loop_and_find_star(cli)
+        expect(cli.call("guide", {"settle": e2e.SETTLE, "recalibrate": False}) == 0, "guide did not return 0")
+        done = cli.wait_events(start, "SettleDone", timeout=args.calibration_timeout + e2e.SETTLE["timeout"] + 60,
+                               abort_on=GUIDE_FAILURES)[0]
+        expect(done.get("Status") == 0, f"SettleDone {strip(done)}")
+        evs = cli.events_since(start)
+        got = names_of(evs).count("StartCalibration")
+        expect(got == calibrations, f"the guide calibrated {got} times, expected {calibrations}")
+        expect(len(alerts(evs, "does not tell how the camera has turned")) == calibrations, f"Alerts: {alerts(evs)}")
+        x_angle = cli.call("get_calibration_data", {"which": "Mount"})["xAngle"]
+        cli.call("stop_capture")
+        cli.wait_state("Stopped", 30)
+        return x_angle, lane.debug.text()
+
+    stopped_and_disconnected(cli)
+    choice = f"Alpaca Rotator [{fake.host}:{fake.port}/0]"
+    expect(cli.call("set_selected_rotator", {"rotator": choice}) == 0, f"set_selected_rotator {choice} did not return 0")
+    try:
+        # the calibration the scenario before saved, as an older version would have saved it with this rotator
+        lane.end_daemon()
+        set_profile_entries(lane, pid, {("scope/calibration", "rotatorAngle"): 300,
+                                        ("scope/calibration", "rotatorAngleKind"): 0})
+        cli = lane.start_daemon()
+        cli.call("set_connected", {"connected": True}, timeout=60)
+        expect(cli.call("get_connected", {"device": "rotator"}) is True, "the rotator did not connect")
+        expect(cli.call("get_calibrated") is True, "the old saved calibration was not loaded")
+        x0, log = guide_kept(1)
+        expect(re.findall(kind_line, log) == ["300.0(sky)"], f"kind lines {re.findall(kind_line, log)}")
+
+        fake.request("PUT", "/fake/rotator", {"position": 280})  # mechanical 100: a sync by 180 deg
+        x1, log = guide_kept(0)
+        expect(x1 == x0 and not re.findall(turn_line, log), f"a sync by 180 deg turned xAngle {x0} -> {x1}")
+
+        fake.request("PUT", "/fake/rotator", {"mechanical": 120})
+        x2, log = guide_kept(0)
+        moved = (x2 - x0 + 180.0) % 360.0 - 180.0
+        expect(re.findall(turn_line, log) == ["20.0"] and abs(abs(moved) - 20.0) < 0.2,
+               f"a turn by 20 deg: {re.findall(turn_line, log)}, xAngle {x0} -> {x2}")
+    finally:
+        stopped_and_disconnected(cli)
+        cli.call("set_selected_rotator", {"rotator": "None"})
+        cli.call("set_connected", {"connected": True}, timeout=60)
+    return (f"an old calibration (sky angle): one Alert, calibrated again ({x0}) in the same guide; then with no new "
+            f"calibration a sync by 180 deg: xAngle stays {x1}; a turn by 20 deg: {x2}")
 
 
 def scenario_auto_connect(lane):
@@ -2464,6 +2526,7 @@ def run_gear(lane, args):
     lane.step("stale and case-changed selections in the profile file, restarted",
               lambda: scenario_stale_selection(lane))
     lane.step("guide connects the camera and mount first (#104)", lambda: scenario_guide_connects_first(lane, args))
+    lane.step("rotator sync, turn and an old saved calibration (#346)", lambda: scenario_rotator(lane, args))
     if scale_ok:
         # after every scenario that calibrates: it leaves the bin 2 calibration it makes (#255) saved, and a
         # calibration at bin 1 after it adjusts its step and distance for the binning change

@@ -35,19 +35,19 @@
 #ifndef ROTATOR_INCLUDED
 #define ROTATOR_INCLUDED
 
+#include "rotator_angle.h"
+
 class Rotator
 {
     bool m_connected;
     bool m_isReversed;
 
 public:
-    static const float POSITION_UNKNOWN;
-    static const float POSITION_ERROR;
-
     static wxArrayString RotatorList();
     static Rotator *Factory(const wxString& choice);
 
-    static double RotatorPosition();
+    // the connected rotator's angle, negated when it is reversed; not Known() with no rotator or a failed read
+    static RotatorAngle RotatorPosition();
 
     Rotator();
     virtual ~Rotator();
@@ -59,8 +59,8 @@ public:
     // get the display name of the rotator device
     virtual wxString Name() const = 0;
 
-    // get the rotator position in degrees, or POSITION_ERROR in case of error
-    virtual float Position() const = 0;
+    // get the rotator angle, with ROTATOR_POSITION_ERROR for its degrees in case of error
+    virtual RotatorAngle Position() const = 0;
 
     bool IsReversed() const;
     void SetReversed(bool val);
@@ -68,12 +68,14 @@ public:
 
 extern Rotator *pRotator;
 
-inline double Rotator::RotatorPosition()
+inline RotatorAngle Rotator::RotatorPosition()
 {
     if (!pRotator || !pRotator->IsConnected())
-        return POSITION_UNKNOWN;
-    double pos = pRotator->Position();
-    return pRotator->IsReversed() ? -pos : pos;
+        return RotatorAngle();
+    RotatorAngle angle = pRotator->Position();
+    if (pRotator->IsReversed() && angle.Known())
+        angle.degrees = -angle.degrees;
+    return angle;
 }
 
 inline bool Rotator::IsReversed() const

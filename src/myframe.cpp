@@ -1444,7 +1444,9 @@ static void load_calibration(Mount *mnt)
     cal.pierSide = t == PIER_SIDE_EAST ? PIER_SIDE_EAST : t == PIER_SIDE_WEST ? PIER_SIDE_WEST : PIER_SIDE_UNKNOWN;
     cal.raGuideParity = guide_parity(pConfig->Profile.GetInt(prefix + "raGuideParity", GUIDE_PARITY_UNKNOWN));
     cal.decGuideParity = guide_parity(pConfig->Profile.GetInt(prefix + "decGuideParity", GUIDE_PARITY_UNKNOWN));
-    cal.rotatorAngle = pConfig->Profile.GetDouble(prefix + "rotatorAngle", Rotator::POSITION_UNKNOWN);
+    cal.rotatorAngle.degrees = pConfig->Profile.GetDouble(prefix + "rotatorAngle", ROTATOR_POSITION_UNKNOWN);
+    cal.rotatorAngle.kind =
+        RotatorAngleKindFromInt(pConfig->Profile.GetInt(prefix + "rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky)));
     cal.isValid = true;
 
     mnt->SetCalibration(cal);

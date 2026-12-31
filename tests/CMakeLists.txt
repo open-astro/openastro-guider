@@ -236,17 +236,21 @@ add_test(NAME test_calibration_transform COMMAND test_calibration_transform)
 # LoadCalibrationDetails), calibration_adjust.cpp (what entering Guiding does
 # to the calibration: Dec compensation, the meridian flip, the rotator and
 # the binning rescale, from Mount::AdjustCalibrationForScopePointing and
-# FlipCalibration) and calibration_sanity.cpp (Scope::SanityCheckCalibration's
+# FlipCalibration), rotator_angle.cpp (which rotator angle is read, #346, over
+# guide_rate_probe.cpp) and calibration_sanity.cpp (Scope::SanityCheckCalibration's
 # advisory checks) (#142). std-only.
 ############################################################################
 add_executable(test_calibration_adapt
   ${PHD_TESTS_DIR}/calibration/test_calibration_codec.cpp
   ${PHD_TESTS_DIR}/calibration/test_calibration_adjust.cpp
   ${PHD_TESTS_DIR}/calibration/test_calibration_sanity.cpp
+  ${PHD_TESTS_DIR}/calibration/test_rotator_angle.cpp
   ${phd_src_dir}/calibration_codec.cpp
   ${phd_src_dir}/calibration_adjust.cpp
   ${phd_src_dir}/calibration_sanity.cpp
   ${phd_src_dir}/calibration_transform.cpp
+  ${phd_src_dir}/guide_rate_probe.cpp
+  ${phd_src_dir}/rotator_angle.cpp
 )
 target_link_libraries(test_calibration_adapt PRIVATE phd_test_common)
 set_property(TARGET test_calibration_adapt PROPERTY FOLDER "Unit tests")

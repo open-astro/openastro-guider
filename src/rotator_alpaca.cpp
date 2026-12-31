@@ -220,23 +220,50 @@ wxString RotatorAlpaca::Name() const
     return m_Name;
 }
 
-float RotatorAlpaca::Position() const
+namespace
+{
+
+class AlpacaRotatorProperties : public RotatorProperties
+{
+    AlpacaClient& m_client;
+    long m_deviceNumber;
+
+    wxString Endpoint(const char *property) const { return wxString::Format("rotator/%ld/%s", m_deviceNumber, property); }
+
+    static bool Checked(bool ok, const char *property, long errorCode)
+    {
+        if (!ok)
+            Debug.Write(wxString::Format("Alpaca Rotator: Failed to get %s (error %ld)\n", property, errorCode));
+        return ok;
+    }
+
+public:
+    AlpacaRotatorProperties(AlpacaClient& client, long deviceNumber) : m_client(client), m_deviceNumber(deviceNumber) { }
+
+    bool GetDouble(const char *property, double *value, long *errorCode) override
+    {
+        bool ok = m_client.GetDouble(Endpoint(property), value, errorCode);
+        return Checked(ok, property, *errorCode);
+    }
+
+    bool GetBool(const char *property, bool *value, long *errorCode) override
+    {
+        bool ok = m_client.GetBool(Endpoint(property), value, errorCode);
+        return Checked(ok, property, *errorCode);
+    }
+};
+
+} // namespace
+
+RotatorAngle RotatorAlpaca::Position() const
 {
     if (!IsConnected() || !m_client)
     {
-        return POSITION_UNKNOWN;
+        return RotatorAngle();
     }
 
-    wxString endpoint = wxString::Format("rotator/%ld/position", m_deviceNumber);
-    double position = 0.0;
-    long errorCode = 0;
-    if (!m_client->GetDouble(endpoint, &position, &errorCode))
-    {
-        Debug.Write(wxString::Format("Alpaca Rotator: Failed to get position (error %ld)\n", errorCode));
-        return POSITION_ERROR;
-    }
-
-    return static_cast<float>(position);
+    AlpacaRotatorProperties properties(*m_client, m_deviceNumber);
+    return ReadRotatorAngle(properties);
 }
 
 Rotator *AlpacaRotatorFactory::MakeAlpacaRotator()

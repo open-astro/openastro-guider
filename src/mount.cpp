@@ -548,11 +548,16 @@ double Mount::yAngle() const
     return norm_angle(m_cal.xAngle - m_yAngleError + M_PI / 2.);
 }
 
-static wxString RotAngleStr(double rotAngle)
+static wxString RotAngleStr(const RotatorAngle& rotAngle)
 {
-    if (rotAngle == Rotator::POSITION_UNKNOWN)
+    if (rotAngle.degrees == ROTATOR_POSITION_UNKNOWN)
         return _("None");
-    return wxString::Format("%.1f", rotAngle);
+    if (!rotAngle.Known())
+        return "Error";
+    const char *kind = rotAngle.kind == RotatorAngleKind::Mechanical ? ""
+        : rotAngle.kind == RotatorAngleKind::MechanicalReversed      ? "(reversed)"
+                                                                     : "(sky)";
+    return wxString::Format("%.1f%s", rotAngle.degrees, kind);
 }
 
 // The profile values under a mount's "/<mount class>/calibration/" prefix, for the calibration codec (#142)
@@ -981,7 +986,7 @@ void Mount::AdjustCalibrationForScopePointing()
 {
     double newDeclination = pPointingSource->GetDeclinationRadians();
     PierSide newPierSide = pPointingSource->SideOfPier();
-    double newRotatorAngle = Rotator::RotatorPosition();
+    RotatorAngle newRotatorAngle = Rotator::RotatorPosition();
     unsigned short binning = pCamera->GetBinning();
 
     Debug.AddLine(wxString::Format(
@@ -1097,10 +1102,22 @@ void Mount::AdjustCalibrationForScopePointing()
         pFrame->Alert(_("Rotator position has changed, recalibration is needed."));
         m_cal.rotatorAngle = newRotatorAngle;
         break;
+    case calibration_adjust::RotatorAction::ReadFailed:
+        pFrame->Alert(_("The rotator angle could not be read. If the rotator has turned since the last calibration, "
+                        "recalibration is needed."));
+        break;
+    case calibration_adjust::RotatorAction::TurnUnknown:
+        // The guider state machine calibrates before it guides, as after an image scale change (#255)
+        Debug.Write(wxString::Format("Rotator angle %s, the calibration's %s: turn unknown, clearing calibration\n",
+                                     RotAngleStr(newRotatorAngle), RotAngleStr(m_cal.rotatorAngle)));
+        pFrame->Alert(_("The rotator does not tell how the camera has turned since the last calibration. A new calibration "
+                        "is made before guiding starts."));
+        ClearCalibration();
+        break;
     case calibration_adjust::RotatorAction::Rotate:
     {
-        Debug.Write(wxString::Format("New rotator position %.1f deg, prev = %.1f deg, delta = %.1f deg\n", newRotatorAngle,
-                                     m_cal.rotatorAngle, finish.rotatorDeltaDeg));
+        Debug.Write(wxString::Format("New rotator position %.1f deg, prev = %.1f deg, delta = %.1f deg\n",
+                                     newRotatorAngle.degrees, m_cal.rotatorAngle.degrees, finish.rotatorDeltaDeg));
 
         Calibration cal(m_cal);
         cal.xAngle = finish.xAngle;

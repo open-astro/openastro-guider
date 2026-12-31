@@ -97,6 +97,27 @@ namespace
         *xRate = cal.xRate;
     }
 
+    // The move from one angle to the other the short way round, -180..180 deg: 359 -> 1 is 2
+    double RotatorMoveDeg(const RotatorAngle& from, const RotatorAngle& to)
+    {
+        return std::remainder(to.degrees - from.degrees, 360.);
+    }
+
+    RotatorAction DecideRotator(const RotatorAngle& atCalibration, const RotatorAngle& now)
+    {
+        if (now.degrees == ROTATOR_POSITION_UNKNOWN)
+            return RotatorAction::None;
+        if (!now.Known())
+            return RotatorAction::ReadFailed;
+        if (!atCalibration.Known())
+            return RotatorAction::UnknownAtCalibration;
+        if (now.kind != atCalibration.kind)
+            return RotatorAction::TurnUnknown;
+        if (std::fabs(RotatorMoveDeg(atCalibration, now)) <= ROTATOR_TOLERANCE_DEG)
+            return RotatorAction::None;
+        return now.kind == RotatorAngleKind::MechanicalReversed ? RotatorAction::TurnUnknown : RotatorAction::Rotate;
+    }
+
 } // namespace
 
 bool GuideSpeedsChanged(double calRa, double calDec, double curRa, double curDec)
@@ -184,33 +205,18 @@ PointingPlan PlanPointing(const PointingInput& in)
     return plan;
 }
 
-PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, double newRotatorAngle, bool decCompEnabled,
-                              double decCompLimit)
+PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, const RotatorAngle& newRotatorAngle,
+                              bool decCompEnabled, double decCompLimit)
 {
     PointingFinish f;
 
-    if (newRotatorAngle != ROTATOR_POSITION_UNKNOWN)
+    f.rotator = DecideRotator(cal.rotatorAngle, newRotatorAngle);
+    if (f.rotator == RotatorAction::Rotate)
     {
-        if (cal.rotatorAngle == ROTATOR_POSITION_UNKNOWN)
-        {
-            // we do not know the rotator position at calibration time so cannot automatically adjust calibration
-            f.rotator = RotatorAction::UnknownAtCalibration;
-        }
-        else
-        {
-            double da = newRotatorAngle - cal.rotatorAngle;
-
-            if (std::fabs(da) > ROTATOR_TOLERANCE_DEG)
-            {
-                f.rotator = RotatorAction::Rotate;
-                f.rotatorDeltaDeg = da;
-
-                da = Radians(da);
-
-                f.xAngle = NormAngle(cal.xAngle - da);
-                f.yAngle = NormAngle(cal.yAngle - da);
-            }
-        }
+        f.rotatorDeltaDeg = RotatorMoveDeg(cal.rotatorAngle, newRotatorAngle);
+        double da = Radians(f.rotatorDeltaDeg);
+        f.xAngle = NormAngle(cal.xAngle - da);
+        f.yAngle = NormAngle(cal.yAngle - da);
     }
 
     // compensate RA guide rate for declination if the declination changed and we know both the
@@ -273,6 +279,10 @@ PointingResult AdjustForPointing(const PointingInput& in, bool calibratedAtFlip)
     switch (r.finish.rotator)
     {
     case RotatorAction::None:
+    case RotatorAction::ReadFailed:
+        break;
+    case RotatorAction::TurnUnknown:
+        r.calibrationCleared = true;
         break;
     case RotatorAction::UnknownAtCalibration:
         r.cal.rotatorAngle = in.newRotatorAngle;

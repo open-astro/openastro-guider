@@ -108,7 +108,7 @@ struct PointingInput
     double xRate = 0.; // Mount's m_xRate, the RA rate in use
     double newDeclination = calibration_codec::UNKNOWN_DEC; // radians
     int newPierSide = calibration_codec::PIER_SIDE_UNKNOWN;
-    double newRotatorAngle = calibration_codec::ROTATOR_POSITION_UNKNOWN; // degrees
+    RotatorAngle newRotatorAngle;
     unsigned short binning = 1; // the camera's binning now
     double cameraPixelSize = 0.; // the camera's pixel size now (um)
     double profilePixelSize = 0.; // the profile's pixel size (um)
@@ -141,6 +141,12 @@ enum class RotatorAction
 {
     None, // no rotator, or it has not moved
     UnknownAtCalibration, // alert and record the rotator angle, with no change to the angles
+    // the angle could not be read: alert, and keep the calibration and its rotator angle for the next guide start
+    ReadFailed,
+    // How the camera turned since the calibration cannot be known: the calibration holds another kind of rotator angle
+    // (saved before #346, or the driver or its Reverse changed), or the rotator turned with the driver's Reverse on
+    // (RotatorAngleKind::MechanicalReversed). Alert, and Mount clears the calibration, so guiding calibrates first.
+    TurnUnknown,
     Rotate, // Mount stores the calibration with both angles turned back by the rotator's move
 };
 
@@ -155,8 +161,8 @@ struct PointingFinish
     double clampedDeclination = 0.; // the Dec the compensation used, held within +-89 deg
     double xRate = 0.; // the RA rate to guide with: compensated, or the calibration's
 };
-PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, double newRotatorAngle, bool decCompEnabled,
-                              double decCompLimit);
+PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, const RotatorAngle& newRotatorAngle,
+                              bool decCompEnabled, double decCompLimit);
 
 // Both halves on a value copy of the state, as Mount runs them when the mount is calibrated at the flip
 // (calibratedAtFlip): each of Mount's SetCalibration calls stores the record it is given (isValid true)
@@ -166,6 +172,7 @@ struct PointingResult
     PointingPlan plan;
     PointingFinish finish;
     bool flipped = false; // the flip ran
+    bool calibrationCleared = false; // Mount::ClearCalibration, for TurnUnknown
     CalibrationRecord cal; // m_cal afterwards
     double xRate = 0.; // m_xRate afterwards
 };

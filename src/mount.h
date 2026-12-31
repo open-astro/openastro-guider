@@ -39,6 +39,7 @@
 #include "algorithm_slot.h"
 #include "guide_algorithms.h"
 #include "image_math.h"
+#include "rotator_angle.h"
 
 #include <vector>
 
@@ -82,7 +83,7 @@ struct Calibration
     double xAngle = 0.;
     double yAngle = 0.;
     double declination = UNKNOWN_DECLINATION; // radians, or UNKNOWN_DECLINATION
-    double rotatorAngle = 0.;
+    RotatorAngle rotatorAngle = { 0., RotatorAngleKind::Sky };
     unsigned short binning = 1;
     PierSide pierSide = PIER_SIDE_UNKNOWN;
     GuideParity raGuideParity = GUIDE_PARITY_UNKNOWN;

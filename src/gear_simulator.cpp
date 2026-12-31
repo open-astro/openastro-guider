@@ -172,7 +172,7 @@ public:
     wxString Name() const override;
 
     // get the rotator position in degrees
-    float Position() const override;
+    RotatorAngle Position() const override;
 };
 
 RotatorSimulator::RotatorSimulator() { }
@@ -203,12 +203,12 @@ wxString RotatorSimulator::Name() const
     return _T("Simulator");
 }
 
-float RotatorSimulator::Position() const
+RotatorAngle RotatorSimulator::Position() const
 {
     assert(IsConnected());
     // #115 S6.6: the camera simulator, which set the angle, is gone; the angle was 0 unless it had connected, and
     // this rotator connects only beside it
-    return 0.f;
+    return { 0., RotatorAngleKind::Mechanical };
 }
 
 #endif // ROTATOR_SIMULATOR

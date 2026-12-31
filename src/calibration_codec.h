@@ -43,6 +43,8 @@
 #ifndef CALIBRATION_CODEC_H_INCLUDED
 #define CALIBRATION_CODEC_H_INCLUDED
 
+#include "rotator_angle.h"
+
 #include <functional>
 #include <string>
 #include <vector>
@@ -60,9 +62,8 @@ constexpr int GUIDE_PARITY_EVEN = 1;
 constexpr int GUIDE_PARITY_ODD = -1;
 constexpr int GUIDE_PARITY_UNKNOWN = 0;
 
-// UNKNOWN_DECLINATION (mount.h) and Rotator::POSITION_UNKNOWN (rotator.cpp, a float)
+// UNKNOWN_DECLINATION (mount.h)
 constexpr double UNKNOWN_DEC = 997.0;
-constexpr double ROTATOR_POSITION_UNKNOWN = -888.f;
 
 // The profile values under one mount's calibration prefix
 class Store
@@ -85,7 +86,7 @@ struct CalibrationRecord
     double xAngle = 0.;
     double yAngle = 0.;
     double declination = UNKNOWN_DEC;
-    double rotatorAngle = 0.;
+    RotatorAngle rotatorAngle = { 0., RotatorAngleKind::Sky };
     unsigned short binning = 1;
     int pierSide = PIER_SIDE_UNKNOWN;
     int raGuideParity = GUIDE_PARITY_UNKNOWN;

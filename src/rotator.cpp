@@ -37,9 +37,6 @@
 #include "gear_simulator.h"
 #include "rotator_alpaca.h"
 
-const float Rotator::POSITION_ERROR = -999.f;
-const float Rotator::POSITION_UNKNOWN = -888.f;
-
 Rotator *pRotator;
 
 #ifdef ROTATOR_ALPACA

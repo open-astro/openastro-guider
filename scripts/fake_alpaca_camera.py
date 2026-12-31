@@ -154,6 +154,12 @@ rightascension|siderealtime|sideofpier|slewing|ispulseguiding|guideratedeclinati
 answers the next N requests for that telescope property with the Alpaca error (the error, count, message
 and http parameters as for the camera). An injected pulseguide error does not move the mount.
 
+Rotator (#346): an Alpaca rotator at device 0, not listed by configureddevices.
+
+    PUT /fake/rotator [mechanical=<deg>][&position=<deg>][&no_mechanical=<true|false>]
+        mechanical turns it (position follows, the star field does not); position syncs it, which leaves
+        mechanicalposition; no_mechanical answers mechanicalposition with NotImplemented (0x400).
+
 Mount and sky physics (#142, the daemon e2e calibration, dither and clouds scenarios). Every option is off
 by default, and with none given the frames, pulses and readings are exactly what they were before:
 
@@ -288,6 +294,7 @@ SLEW_SECONDS = 0.0
 SLEW_ROTATES = False
 SLEW_SMEAR = 0.0
 RA0 = scope["ra"]
+rotator = {"connected": False, "mechanical": 100.0, "sync_offset": 0.0, "no_mechanical": False}
 # the slew in progress or last finished: monotonic start/end, RA from/to
 slew = {"t0": 0.0, "t1": 0.0, "ra0": 0.0, "ra1": 0.0}
 # the last startexposure: monotonic start and Duration (s), and the imageready
@@ -703,6 +710,9 @@ def update_pier_side(ra_hours):
     print(f"fake-alpaca: meridian flip, sideofpier {side}", flush=True)
 
 
+ROTATOR_PATH = "/api/v1/rotator/0/"
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, value):
         body = json.dumps({"Value": value, "ErrorNumber": 0, "ErrorMessage": ""}).encode()
@@ -866,6 +876,12 @@ class Handler(BaseHTTPRequestHandler):
                 stall_count[device] = max(0, int(params.get("count", "0")))
             elif method == "PUT" and name == "/fake/size":
                 set_size(int(params.get("w", W)), int(params.get("h", H)))
+            elif method == "PUT" and name == "/fake/rotator":
+                rotator["mechanical"] = float(params.get("mechanical", rotator["mechanical"]))
+                if "position" in params:
+                    rotator["sync_offset"] = float(params["position"]) - rotator["mechanical"]
+                if "no_mechanical" in params:
+                    rotator["no_mechanical"] = params["no_mechanical"].lower() == "true"
             elif method == "PUT" and name == "/fake/hold":
                 hold["frames"] = max(0, int(params.get("frames", "0")))
                 if hold["frames"] == 0:
@@ -894,6 +910,16 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/v1/telescope/0/(\w+)", self.path)
         return m.group(1) if m else None
 
+    def rotator_get(self, prop):
+        """Answer a GET of the rotator's prop."""
+        with state_lock:
+            rot = dict(rotator)
+        if prop == "mechanicalposition" and rot["no_mechanical"]:
+            return self.reply_error(0x400, "mechanicalposition is not implemented")
+        return self.reply({"connected": rot["connected"], "name": "FakeRotator", "reverse": False,
+                           "mechanicalposition": rot["mechanical"],
+                           "position": (rot["mechanical"] + rot["sync_offset"]) % 360.0}.get(prop, 0))
+
     def stall(self, device, call):
         """Count the request (GET /fake/requests), then sleep the /fake/stall time for the device (or only its
         stalled endpoint), outside the lock."""
@@ -918,6 +944,8 @@ class Handler(BaseHTTPRequestHandler):
                 {"DeviceName": SCOPE_PROPS["name"], "DeviceType": "Telescope", "DeviceNumber": 0,
                  "UniqueID": "fake-telescope-0"},
             ])
+        if self.path.startswith(ROTATOR_PATH):
+            return self.rotator_get(self.path[len(ROTATOR_PATH):].partition("?")[0])
         sprop = self.scope_prop_name()
         if sprop is not None:
             self.stall("telescope", sprop)
@@ -989,6 +1017,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/fake/"):
             return self.control("PUT", body)
 
+        if self.path.startswith(ROTATOR_PATH + "connected"):
+            with state_lock:
+                rotator["connected"] = "true" in body.lower()
+            return self.reply(None)
         sprop = self.scope_prop_name()
         if sprop is not None:
             self.stall("telescope", sprop)

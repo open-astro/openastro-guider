@@ -21,7 +21,6 @@ using calibration_codec::GUIDE_PARITY_UNKNOWN;
 using calibration_codec::PIER_SIDE_EAST;
 using calibration_codec::PIER_SIDE_UNKNOWN;
 using calibration_codec::PIER_SIDE_WEST;
-using calibration_codec::ROTATOR_POSITION_UNKNOWN;
 using calibration_codec::UNKNOWN_DEC;
 
 namespace
@@ -49,7 +48,7 @@ CalibrationRecord Cal()
     c.xAngle = Rad(30.);
     c.yAngle = Rad(30. - 90.);
     c.declination = 0.;
-    c.rotatorAngle = ROTATOR_POSITION_UNKNOWN;
+    c.rotatorAngle = RotatorAngle();
     c.binning = 1;
     c.pierSide = PIER_SIDE_EAST;
     c.raGuideParity = GUIDE_PARITY_EVEN;
@@ -66,7 +65,6 @@ PointingInput Same(const CalibrationRecord& cal = Cal())
     in.xRate = cal.xRate;
     in.newDeclination = cal.declination;
     in.newPierSide = cal.pierSide;
-    in.newRotatorAngle = ROTATOR_POSITION_UNKNOWN;
     in.binning = cal.binning;
     in.cameraPixelSize = 3.75;
     in.profilePixelSize = 3.75;
@@ -282,28 +280,29 @@ TEST(FlipCalibrationData, UnknownStaysUnknown)
 TEST(AdjustForPointing, RotatorMoveTurnsBothAnglesBack)
 {
     CalibrationRecord cal = Cal();
-    cal.rotatorAngle = 100.;
+    cal.rotatorAngle = { 100., RotatorAngleKind::Mechanical };
     PointingInput in = Same(cal);
-    in.newRotatorAngle = 110.;
+    in.newRotatorAngle = { 110., RotatorAngleKind::Mechanical };
     PointingResult r = AdjustForPointing(in);
     EXPECT_EQ(r.finish.rotator, RotatorAction::Rotate);
     EXPECT_NEAR(r.finish.rotatorDeltaDeg, 10., 1e-12);
     EXPECT_NEAR(AngleDiff(r.cal.xAngle, cal.xAngle - Rad(10.)), 0., 1e-12);
     EXPECT_NEAR(AngleDiff(r.cal.yAngle, cal.yAngle - Rad(10.)), 0., 1e-12);
-    EXPECT_EQ(r.cal.rotatorAngle, 110.);
+    EXPECT_EQ(r.cal.rotatorAngle.degrees, 110.);
 
     // within 0.05 deg is no move
-    in.newRotatorAngle = 100.04;
+    in.newRotatorAngle.degrees = 100.04;
     EXPECT_EQ(AdjustForPointing(in).finish.rotator, RotatorAction::None);
 }
 
 TEST(AdjustForPointing, RotatorUnknownAtCalibrationAlertsAndRecordsTheAngle)
 {
     PointingInput in = Same();
-    in.newRotatorAngle = 45.;
+    in.newRotatorAngle = { 45., RotatorAngleKind::Mechanical };
     PointingResult r = AdjustForPointing(in);
     EXPECT_EQ(r.finish.rotator, RotatorAction::UnknownAtCalibration);
-    EXPECT_EQ(r.cal.rotatorAngle, 45.);
+    EXPECT_EQ(r.cal.rotatorAngle.degrees, 45.);
+    EXPECT_EQ(r.cal.rotatorAngle.kind, RotatorAngleKind::Mechanical);
     EXPECT_EQ(r.cal.xAngle, Cal().xAngle);
 }
 

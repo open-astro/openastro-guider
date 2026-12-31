@@ -366,6 +366,8 @@ set(phd2_SRC
   ${phd_src_dir}/rotator.cpp
   ${phd_src_dir}/rotator.h
 
+  ${phd_src_dir}/rotator_angle.cpp
+  ${phd_src_dir}/rotator_angle.h
   ${phd_src_dir}/rotator_alpaca.cpp
   ${phd_src_dir}/rotator_alpaca.h
 

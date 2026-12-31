@@ -76,7 +76,7 @@ CalibrationRecord Sample()
     c.xAngle = -2.5;
     c.yAngle = -0.9;
     c.declination = -0.3;
-    c.rotatorAngle = ROTATOR_POSITION_UNKNOWN;
+    c.rotatorAngle = RotatorAngle();
     c.binning = 2;
     c.pierSide = PIER_SIDE_WEST;
     c.raGuideParity = GUIDE_PARITY_ODD;
@@ -120,7 +120,8 @@ TEST(CalibrationCodec, CalibrationRoundTripsFieldForField)
     EXPECT_EQ(got.xAngle, want.xAngle);
     EXPECT_EQ(got.yAngle, want.yAngle);
     EXPECT_EQ(got.declination, want.declination);
-    EXPECT_EQ(got.rotatorAngle, want.rotatorAngle);
+    EXPECT_EQ(got.rotatorAngle.degrees, want.rotatorAngle.degrees);
+    EXPECT_EQ(got.rotatorAngle.kind, want.rotatorAngle.kind);
     EXPECT_EQ(got.binning, want.binning);
     EXPECT_EQ(got.pierSide, want.pierSide);
     EXPECT_EQ(got.raGuideParity, want.raGuideParity);
@@ -133,7 +134,7 @@ TEST(CalibrationCodec, UnknownDeclinationAndRotatorRoundTrip)
 {
     CalibrationRecord c = Sample();
     c.declination = UNKNOWN_DEC;
-    c.rotatorAngle = 12.5;
+    c.rotatorAngle = { 12.5, RotatorAngleKind::Mechanical };
     c.pierSide = PIER_SIDE_UNKNOWN;
     c.raGuideParity = GUIDE_PARITY_UNKNOWN;
 
@@ -142,7 +143,8 @@ TEST(CalibrationCodec, UnknownDeclinationAndRotatorRoundTrip)
     CalibrationRecord got;
     ASSERT_TRUE(LoadCalibration(store, &got));
     EXPECT_EQ(got.declination, UNKNOWN_DEC);
-    EXPECT_EQ(got.rotatorAngle, 12.5);
+    EXPECT_EQ(got.rotatorAngle.degrees, 12.5);
+    EXPECT_EQ(got.rotatorAngle.kind, RotatorAngleKind::Mechanical);
     EXPECT_EQ(got.pierSide, PIER_SIDE_UNKNOWN);
     EXPECT_EQ(got.raGuideParity, GUIDE_PARITY_UNKNOWN);
 }
@@ -154,7 +156,7 @@ TEST(CalibrationCodec, KeysReadAreTheKeysWritten)
     CalibrationRecord got;
     ASSERT_TRUE(LoadCalibration(store, &got));
     EXPECT_EQ(store.read, store.written);
-    EXPECT_EQ(store.written.size(), 11u);
+    EXPECT_EQ(store.written.size(), 12u);
 }
 
 TEST(CalibrationCodec, NoTimestampIsNoSavedCalibrationAndLeavesTheRecordAlone)
@@ -193,8 +195,23 @@ TEST(CalibrationCodec, MissingKeysTakeTheirDefaults)
     EXPECT_EQ(got.pierSide, PIER_SIDE_UNKNOWN);
     EXPECT_EQ(got.raGuideParity, GUIDE_PARITY_UNKNOWN);
     EXPECT_EQ(got.decGuideParity, GUIDE_PARITY_UNKNOWN);
-    EXPECT_EQ(got.rotatorAngle, ROTATOR_POSITION_UNKNOWN);
+    EXPECT_EQ(got.rotatorAngle.degrees, ROTATOR_POSITION_UNKNOWN);
     EXPECT_TRUE(got.isValid);
+}
+
+// A calibration saved before #346 has a rotator angle and no kind: a sky angle
+TEST(CalibrationCodec, ARotatorAngleWithNoKindIsASkyAngle)
+{
+    MapStore store;
+    CalibrationRecord c = Sample();
+    c.rotatorAngle = { 12.5, RotatorAngleKind::Mechanical };
+    SaveCalibration(store, c, "t");
+    store.ints.erase("rotatorAngleKind");
+
+    CalibrationRecord got;
+    ASSERT_TRUE(LoadCalibration(store, &got));
+    EXPECT_EQ(got.rotatorAngle.degrees, 12.5);
+    EXPECT_EQ(got.rotatorAngle.kind, RotatorAngleKind::Sky);
 }
 
 TEST(CalibrationCodec, OutOfRangePierSideAndParityReadAsUnknown)

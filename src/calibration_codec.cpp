@@ -75,7 +75,8 @@ void SaveCalibration(Store& store, const CalibrationRecord& cal, const std::stri
     store.SetInt("pierSide", cal.pierSide);
     store.SetInt("raGuideParity", cal.raGuideParity);
     store.SetInt("decGuideParity", cal.decGuideParity);
-    store.SetDouble("rotatorAngle", cal.rotatorAngle);
+    store.SetDouble("rotatorAngle", cal.rotatorAngle.degrees);
+    store.SetInt("rotatorAngleKind", static_cast<int>(cal.rotatorAngle.kind));
 }
 
 bool LoadCalibration(Store& store, CalibrationRecord *cal)
@@ -93,7 +94,8 @@ bool LoadCalibration(Store& store, CalibrationRecord *cal)
     cal->pierSide = PierSideFromInt(store.GetInt("pierSide", PIER_SIDE_UNKNOWN));
     cal->raGuideParity = GuideParityFromInt(store.GetInt("raGuideParity", GUIDE_PARITY_UNKNOWN));
     cal->decGuideParity = GuideParityFromInt(store.GetInt("decGuideParity", GUIDE_PARITY_UNKNOWN));
-    cal->rotatorAngle = store.GetDouble("rotatorAngle", ROTATOR_POSITION_UNKNOWN);
+    cal->rotatorAngle.degrees = store.GetDouble("rotatorAngle", ROTATOR_POSITION_UNKNOWN);
+    cal->rotatorAngle.kind = RotatorAngleKindFromInt(store.GetInt("rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky)));
     cal->timestamp = timestamp;
     cal->isValid = true;
     return true;
