@@ -701,6 +701,8 @@ void Scope::SanityCheckCalibration(const Calibration& oldCal, const CalibrationD
     in.decStepCount = newDetails.decStepCount;
     in.xAngle = newCal.xAngle;
     in.yAngle = newCal.yAngle;
+    if (newDetails.decStepCount > 0)
+        in.yAngleOther = m_calRun.measured().yAngleRaDriftKept;
     in.xRate = newCal.xRate;
     in.yRate = newCal.yRate;
     in.declination = newCal.declination;

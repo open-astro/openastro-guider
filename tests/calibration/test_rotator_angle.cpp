@@ -29,6 +29,8 @@ struct FakeRotator : RotatorProperties
     long positionError = 0;
     bool reverse = false;
     long reverseError = 0;
+    int version = 3;
+    long versionError = 0;
     std::vector<std::string> reads;
 
     void Turn(double deg) { mechanical = Wrapped(mechanical + deg); }
@@ -50,6 +52,14 @@ struct FakeRotator : RotatorProperties
         reads.push_back(property);
         *errorCode = reverseError;
         *value = reverse && !reverseError;
+        return *errorCode == 0;
+    }
+
+    bool GetInt(const char *property, int *value, long *errorCode) override
+    {
+        reads.push_back(property);
+        *errorCode = versionError;
+        *value = versionError ? 0 : version;
         return *errorCode == 0;
     }
 
@@ -178,6 +188,24 @@ TEST(RotatorAngle, TheDriversReverseIsPartOfTheKind)
     EXPECT_EQ(rot.Read().kind, RotatorAngleKind::Mechanical);
     rot.reverseError = 500;
     EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed);
+}
+
+// ASCOM Remote passes on the .NET or COM error of a member that an IRotatorV2 driver does not have. The same number can
+// be a passing fault of a driver that has it, so the interface version decides.
+TEST(RotatorAngle, AnOldDriverBehindAscomRemoteIsReadByItsSkyAngle)
+{
+    for (long error : { -2146233088L, -2147352570L }) // 0x80131500, 0x80020006
+    {
+        FakeRotator rot;
+        rot.mechanicalError = error;
+        rot.version = 2;
+        EXPECT_EQ(rot.Read().kind, RotatorAngleKind::Sky);
+        rot.version = 3;
+        EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed);
+        rot.version = 2;
+        rot.versionError = error; // cannot tell
+        EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed);
+    }
 }
 
 TEST(RotatorAngle, NoRotatorAndAFailedReadAreNotKnownAngles)

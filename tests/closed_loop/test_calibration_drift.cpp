@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "calibration_sanity.h"
 #include "extracted_run.h"
 #include "harness.h"
 #include "legacy/legacy_twin.h"
@@ -185,6 +186,43 @@ TEST(CalibrationDrift, RaPeriodicErrorIsNotDecMovement)
             }
     EXPECT_LT(std::sqrt(squares / runs), 1.);
     EXPECT_LT(worst, 5.);
+}
+
+TEST(CalibrationDrift, RaPeriodicErrorIsNotAxesOffSquare)
+{
+    // 3.87 arcsec/px, a 288 s worm, +-15 arcsec, 4 s exposures: with RA's part of the drift taken out of the North leg
+    // too, half of the phases read as axes more than 12.5 deg off square. Axes that are off are still told.
+    for (double nonOrtho : { 0., 25. })
+    {
+        int alerts = 0;
+        int runs = 0;
+        for (int phase = 0; phase < 360; phase += 15)
+        {
+            SimMountConfig c;
+            c.raPxPerMsAtEquator = c.decPxPerMs = 7.5 / 3.87 / 1000.;
+            c.nonOrthoDeg = nonOrtho;
+            c.raPeriodicErrorPx = 15. / 3.87;
+            c.raPeriodS = 288.;
+            c.raPhaseDeg = phase;
+            c.exposureMs = 4000.;
+            Settings s;
+            s.stepMs = 1100;
+            CalOutcome o = Calibrate<ExtractedRun>(c, s);
+            ASSERT_EQ(o.outcome, Outcome::Complete) << phase;
+            calibration_sanity::Input in;
+            in.raStepCount = in.decStepCount = calibration_sanity::CAL_ALERT_MINSTEPS;
+            in.xAngle = o.measured.xAngle;
+            in.yAngle = o.measured.yAngle;
+            in.yAngleOther = o.measured.yAngleRaDriftKept;
+            in.xRate = in.yRate = o.measured.xRate;
+            alerts += calibration_sanity::Classify(in).issue == calibration_sanity::Issue::Angle;
+            runs++;
+        }
+        if (nonOrtho == 0.)
+            EXPECT_EQ(alerts, 0);
+        else
+            EXPECT_GE(alerts, runs * 3 / 4);
+    }
 }
 
 TEST(CalibrationDrift, LostFramesAreOnlyTime)

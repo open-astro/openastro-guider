@@ -1486,8 +1486,9 @@ RA, and the measured Dec angle says only which side Dec is on.
 - `DECDistanceRaw`, `DECDistanceGuide` and the Dec pulse of a `GuideStep` no longer carry part of
   the RA error, most visibly after a dither. The RA fields are unchanged.
 - A `dither` moves the lock position as before: that direction already took Dec square to RA.
-- `get_calibration_data` still returns `yAngle` as measured, and the `Alert` for axes more than
-  12.5° off square is unchanged.
+- `get_calibration_data` still returns `yAngle` as measured. The `Alert` for axes more than 12.5° off
+  square now looks at the Dec angle with and without RA's part of the star drift (#349), and is only
+  raised when both are off: RA's periodic error could set it off alone.
 
 ARA: no code change.
 
@@ -1510,7 +1511,7 @@ ARA: no code change, unless it matches the `Alert` text.
 ## 2026-12-31 — a rotator sync no longer turns the calibration (#346, #357)
 
 No new method, event or field. The guider follows the rotator's `mechanicalposition`, which a sync leaves alone,
-and `position` only when the driver has no mechanical angle. A real turn still turns the calibration.
+and `position` only when the driver has no mechanical angle (or an interface older than it, behind ASCOM Remote). A real turn still turns the calibration.
 
 - `guide` with `recalibrate: false` can now calibrate by itself, before it guides and settles, when it is not known
   how the camera turned since the calibration: once after the update, for a calibration an older version saved with a
@@ -1531,7 +1532,7 @@ and `position` only when the driver has no mechanical angle. A real turn still t
   then `true` does. A change of it since the calibration makes the next `guide` calibrate, with the first `Alert` above.
 - "Rotator pos" in the guide log is the mechanical angle.
 
-ARA: no code change needed, but it pauses imaging on every `Alert`, so on these two as well. Allow for a calibration
+ARA: no code change needed; it does nothing on an `Alert`. Allow for a calibration
 in the time a `guide` with `recalibrate: false` may take. Do not send `set_rotator_reversed` true for an unmirrored view.
 
 ## 2026-12-31 — star drift, lost frames and failed pulses in a calibration (#349)
@@ -1566,7 +1567,9 @@ pulse had just missed.
   has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1.
 - After any `aborted` test `backlash_status` stays in the result and says why: here "Test correction did not bring the
   star back - result not reliable". It was only there while the test ran.
-- A result with an uncertainty over half a pulse is `aborted` too.
+- A result with an uncertainty over half a pulse is `aborted` too. Poor seeing with short pulses can do that to a good
+  mount, so `backlash_status` then says "Dec movements too erratic or seeing too poor - test failed".
+- A mount that moves less per pulse South than North no longer has the difference counted as backlash.
 - `backlash_ms` is higher than before for the same mount (300 ms where it said 75), and `backlash_sigma_ms` larger.
 
 ARA: no code change; it applies the compensation only when `recommendations.dec_backlash_ms` is there. It should not

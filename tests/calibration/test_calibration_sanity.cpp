@@ -90,6 +90,15 @@ TEST(CalibrationSanity, NonOrthogonalAxes)
     // a mirrored Dec axis (+90 instead of -90) is orthogonal
     in.yAngle = in.xAngle + Rad(90.);
     EXPECT_EQ(Classify(in).issue, Issue::None);
+
+    // the Dec angle worked out two ways: only an error in both is one of the axes, and the smaller one is told
+    in.yAngle = in.xAngle - Rad(70.);
+    in.yAngleOther = in.xAngle - Rad(85.);
+    EXPECT_EQ(Classify(in).issue, Issue::None);
+    in.yAngleOther = in.xAngle - Rad(75.);
+    r = Classify(in);
+    EXPECT_EQ(r.issue, Issue::Angle);
+    EXPECT_NEAR(r.nonOrthoDeg, 15., 1e-9);
 }
 
 TEST(CalibrationSanity, RatesThatDoNotFollowCosDec)

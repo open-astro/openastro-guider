@@ -17,6 +17,12 @@ bool IsWholeFrame(int width, int height, int fullWidth, int fullHeight, bool ful
     return width >= fullWidth * 3 / 4 && height >= fullHeight * 3 / 4;
 }
 
+bool IsOwnFullSize(int numX, int numY, int estimatedWidth, int estimatedHeight)
+{
+    return numX > 0 && numY > 0 && numX <= estimatedWidth && numY <= estimatedHeight &&
+        IsWholeFrame(numX, numY, estimatedWidth, estimatedHeight, false);
+}
+
 static int CountElements(const json_value *array)
 {
     int count = 0;

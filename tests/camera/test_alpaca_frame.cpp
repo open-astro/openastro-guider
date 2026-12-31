@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+using AlpacaFrame::IsOwnFullSize;
 using AlpacaFrame::IsWholeFrame;
 using AlpacaFrame::Target;
 
@@ -33,6 +34,16 @@ TEST(AlpacaFrame, EstimatedFullSizeAllowsTheCamerasRounding)
     EXPECT_FALSE(IsWholeFrame(31, 31, 645, 365, false));
     EXPECT_FALSE(IsWholeFrame(31, 365, 645, 365, false));
     EXPECT_FALSE(IsWholeFrame(645, 31, 645, 365, false));
+}
+
+TEST(AlpacaFrame, TheCamerasOwnFullSizeIsTakenWhenItCanBeOne)
+{
+    EXPECT_TRUE(IsOwnFullSize(648, 364, 648, 365)); // the driver rounds it down
+    EXPECT_TRUE(IsOwnFullSize(640, 480, 640, 480));
+    EXPECT_FALSE(IsOwnFullSize(31, 31, 640, 480)); // left at a subframe (#347)
+    EXPECT_FALSE(IsOwnFullSize(1280, 960, 640, 480)); // still in the pixels of bin 1
+    EXPECT_FALSE(IsOwnFullSize(640, 960, 640, 480));
+    EXPECT_FALSE(IsOwnFullSize(0, 0, 0, 0));
 }
 
 namespace

@@ -310,6 +310,9 @@ struct Measured
     double xRate = 0.;
     double yAngle = 0.;
     double yRate = 0.;
+    // yAngle with RA's part of the drift left in, for the axis angle check only. Measured on the RA legs, that part is
+    // the slope of RA's periodic error there, which the North leg may not have.
+    double yAngleRaDriftKept = 0.;
     Parity raParity = Parity::Unknown;
     Parity decParity = Parity::Unknown;
     std::vector<std::pair<double, double>> raSteps;

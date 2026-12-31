@@ -83,9 +83,11 @@ public:
     virtual ~RotatorProperties() = default;
     virtual bool GetDouble(const char *property, double *value, long *errorCode) = 0;
     virtual bool GetBool(const char *property, bool *value, long *errorCode) = 0;
+    virtual bool GetInt(const char *property, int *value, long *errorCode) = 0;
 };
 
-// The mechanical angle, or the sky angle of a driver that has no mechanical one. Any other failure is
+// The mechanical angle, or the sky angle of a driver that has no mechanical one: it says so, or its interface is older
+// than MechanicalPosition (ASCOM Remote sends the raw .NET error for a member a driver lacks). Any other failure is
 // ReadFailed: reading the sky angle then would compare two different kinds of angle.
 RotatorAngle ReadRotatorAngle(RotatorProperties& rotator);
 

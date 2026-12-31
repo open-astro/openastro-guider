@@ -345,6 +345,7 @@ Measured ExtractedRun::Result() const
     m.xRate = r.xRate;
     m.yAngle = r.yAngle;
     m.yRate = r.yRate;
+    m.yAngleRaDriftKept = r.yAngleRaDriftKept;
     m.raParity = static_cast<Parity>(r.raParity);
     m.decParity = static_cast<Parity>(r.decParity);
     m.raSteps = r.raSteps;

@@ -88,6 +88,7 @@ struct Settings
 struct Measured
 {
     double xAngle = 0., xRate = 0., yAngle = 0., yRate = 0.;
+    double yAngleRaDriftKept = 0.; // the extracted run's only
     Parity raParity = Parity::Unknown;
     Parity decParity = Parity::Unknown;
     std::vector<std::pair<double, double>> raSteps, decSteps;

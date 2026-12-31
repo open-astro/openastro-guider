@@ -945,6 +945,7 @@ add_executable(test_closed_loop_calibration
   ${phd_src_dir}/alpaca_errors.cpp
   ${phd_src_dir}/calibration_fit.cpp
   ${phd_src_dir}/calibration_run.cpp
+  ${phd_src_dir}/calibration_sanity.cpp
   ${phd_src_dir}/calibration_transform.cpp
   ${phd_src_dir}/json_parser.cpp
 )

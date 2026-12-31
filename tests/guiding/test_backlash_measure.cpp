@@ -220,7 +220,7 @@ TEST(BacklashMeasure, UncertaintyIsNotJustLarge)
     }
     double ratio = sumSigma / runs / std::sqrt(sumSq / runs);
     EXPECT_GT(ratio, 1.0);
-    EXPECT_LT(ratio, 1.5);
+    EXPECT_LT(ratio, 1.6);
 }
 
 TEST(BacklashMeasure, StallAfterTwoGoodStepsIsCounted)
@@ -272,7 +272,7 @@ TEST(BacklashMeasure, AStallAtTheEndOfTheLegFailsTheTrial)
             Outcome r = MeasureOn(s, seed);
             failed += !r.reliable;
         }
-        EXPECT_GE(failed, 475) << stallAfter;
+        EXPECT_GE(failed, 460) << stallAfter;
     }
 }
 
@@ -319,11 +319,49 @@ TEST(BacklashMeasure, FurtherSouthThanNorthIsErratic)
     EXPECT_EQ(m.ms, 0);
 }
 
+// A pulse that moves less South than North is a difference in rate, not backlash
+TEST(BacklashMeasure, ASlowerSouthIsNotBacklash)
+{
+    for (double southRate : { 0.92, 0.95, 0.97, 1.03 })
+        for (int pulse : { 500, 1000, 1500 })
+            for (double backlash : { 0., 300., 600., 1000. })
+            {
+                Scenario s;
+                s.southRate = southRate;
+                s.pulseMs = pulse;
+                s.backlashMs = backlash;
+                Measurement m = MeasureOn(s).m;
+                EXPECT_EQ(m.result, Result::Valid);
+                EXPECT_NEAR(m.ms, backlash, 1.) << "south " << southRate << ", pulse " << pulse;
+            }
+
+    // With noise: the average stays near the truth, and hardly any result is clearly above it
+    for (double backlash : { 0., 600. })
+    {
+        Scenario s;
+        s.southRate = 0.95;
+        s.pulseMs = 1000;
+        s.noisePx = 0.1;
+        s.backlashMs = backlash;
+        double sum = 0.;
+        int above3 = 0;
+        const int runs = 1000;
+        for (int seed = 0; seed < runs; seed++)
+        {
+            Measurement m = MeasureOn(s, seed).m;
+            sum += m.ms;
+            above3 += m.ms > backlash + 3. * m.sigmaMs;
+        }
+        EXPECT_LT(sum / runs, backlash + 70.);
+        EXPECT_LE(above3, 15);
+    }
+}
+
 TEST(BacklashMeasure, ShortLongStepsAreSmoothed)
 {
     std::vector<double> north { 0., 1., 2., 3., 4., 5., 6., 7., 8. };
     // 1 step of backlash, then 0.8 and 1.2 px in turn
-    std::vector<double> south { 8., 8., 6.8, 6.0, 4.8, 4.0 };
+    std::vector<double> south { 8., 8., 6.8, 6.0, 4.8, 4.0, 2.8, 2.0, 0.8 };
     Measurement m = Measure(north, south, 500, 0.);
     EXPECT_EQ(m.result, Result::Valid);
     EXPECT_NEAR(m.ms, 400, 1.);

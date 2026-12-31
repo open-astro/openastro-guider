@@ -915,7 +915,7 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
             MeasureFromLegs();
             if (m_msmt.result == backlash_measure::Result::Erratic)
             {
-                m_lastStatus = _("Dec movements too erratic - test failed");
+                m_lastStatus = _("Dec movements too erratic or seeing too poor - test failed");
                 throw(wxString("BLT: Calculation failed sanity check"));
             }
             if (m_msmt.result == backlash_measure::Result::TooFewSouth)

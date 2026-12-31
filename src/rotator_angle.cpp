@@ -47,6 +47,17 @@ bool RotatorDirection::Set(bool val)
     return true;
 }
 
+// Whether a rotator that failed to give mechanicalposition has none. ASCOM Remote passes on the error of a member that
+// the driver does not have as its raw HRESULT, which is negative; a driver that has it can fail that way too, so then
+// the version of its interface decides.
+static bool HasNoMechanicalAngle(RotatorProperties& rotator, long errorCode)
+{
+    constexpr int FIRST_VERSION_WITH_IT = 3; // IRotatorV3
+    int version = 0;
+    return AlpacaErrors::MeansUnsupported(errorCode) ||
+        (errorCode < 0 && rotator.GetInt("interfaceversion", &version, &errorCode) && version > 0 && version < FIRST_VERSION_WITH_IT);
+}
+
 RotatorAngle ReadRotatorAngle(RotatorProperties& rotator)
 {
     const RotatorAngle failed { 0., RotatorAngleKind::ReadFailed };
@@ -55,7 +66,7 @@ RotatorAngle ReadRotatorAngle(RotatorProperties& rotator)
 
     if (!rotator.GetDouble("mechanicalposition", &degrees, &errorCode))
     {
-        if (AlpacaErrors::MeansUnsupported(errorCode) && rotator.GetDouble("position", &degrees, &errorCode))
+        if (HasNoMechanicalAngle(rotator, errorCode) && rotator.GetDouble("position", &degrees, &errorCode))
             return { degrees, RotatorAngleKind::Sky };
         return failed;
     }

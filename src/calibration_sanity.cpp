@@ -34,6 +34,7 @@
 
 #include "calibration_sanity.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace calibration_sanity
@@ -56,6 +57,12 @@ namespace
         return radians * 180. / M_PI;
     }
 
+    // Degrees from square, whichever side Dec is on
+    double NonOrthogonality(double xAngle, double yAngle)
+    {
+        return Degrees(std::fabs(std::fabs(NormAngle(xAngle - yAngle)) - M_PI / 2.));
+    }
+
 } // namespace
 
 Result Classify(const Input& in)
@@ -74,8 +81,9 @@ Result Classify(const Input& in)
     }
 
     // Non-orthogonal RA/Dec axes
-    double nonOrtho = Degrees(
-        std::fabs(std::fabs(NormAngle(in.xAngle - in.yAngle)) - M_PI / 2.)); // Delta from the nearest multiple of 90 degrees
+    double nonOrtho = NonOrthogonality(in.xAngle, in.yAngle);
+    if (in.yAngleOther)
+        nonOrtho = std::min(nonOrtho, NonOrthogonality(in.xAngle, *in.yAngleOther));
     if (nonOrtho > CAL_ALERT_ORTHOGONALITY_TOLERANCE)
     {
         r.issue = Issue::Angle;

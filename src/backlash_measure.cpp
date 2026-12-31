@@ -110,18 +110,30 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
 
     m.steadyAt = steps;
 
-    // the backlash is what is missing from the travel the same pulses gave going North
+    // The backlash is the pulse time that moved nothing. The travel is turned into pulses with South's own step, from
+    // the steady steps to the end of the leg: a mount that moves less per pulse South than North has no backlash for it.
+    // The first steady step is left out, as the backlash may have taken the start of it.
     double travel = south.front() - south[steps] + steps * driftPerStep;
-    m.px = steps * northStep - travel;
+    constexpr int WHOLE_STEPS = STEADY_SOUTH_STEPS - 1; // up to the position the backlash is read at
+    double rateSteps = static_cast<double>(south.size() - 1 - (steps - WHOLE_STEPS));
+    double southStep = (south[steps - WHOLE_STEPS] - south.back()) / rateSteps + driftPerStep;
+    if (southStep <= 0.) // it went back after the steady steps
+    {
+        m.result = Result::Erratic;
+        return m;
+    }
+    double moved = travel / southStep; // in pulses
+    m.px = (steps - moved) * northStep;
 
-    // In time, it is steps * pulse - travel / northRate, and three positions have an error in it: the first North
-    // one, the last North one (where the South leg begins too) and the last South one used. Uneven motion adds up
-    // over the South steps that moved the star, and over the North leg in the rate.
-    double moved = travel / northStep;
-    double share = moved / northSteps;
+    // In time, it is steps * pulse - travel / South's rate, and up to four positions have an error in it: the one the
+    // South leg begins at, the one the backlash is read at, and the two that give South's step, the last of which may
+    // be the one it is read at. Uneven motion adds up over the South steps that moved the star, and in the rate.
+    double share = moved / rateSteps;
+    double readAt = steps == south.size() - 1 ? (1. - share) * (1. - share) : 1. + share * share;
     StepScatter scatter = ScatterOf(north, rawStep);
-    double variance =
-        scatter.position * ((1. - share) * (1. - share) + share * share + 1.) + scatter.motion * (moved + moved * share);
+    double variance = scatter.position * (1. + share * share + readAt) +
+        scatter.motion * (std::max(moved - WHOLE_STEPS, 0.) + WHOLE_STEPS * (1. - share) * (1. - share) +
+                          (rateSteps - WHOLE_STEPS) * share * share);
     m.sigmaPx = std::sqrt(variance);
     m.sigmaMs = m.sigmaPx / m.northRate;
 
@@ -132,7 +144,7 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
     m.trialMarginPx = MAX_SOUTH_RATE_DIFFERENCE * southSteps * northStep + MAX_SIGMAS * std::sqrt(endVariance);
 
     // it went clearly further South than the same pulses took it North
-    bool negative = m.px / m.northRate < -std::max(MAX_NEGATIVE_MS, MAX_SIGMAS * m.sigmaMs);
+    bool negative = (steps * northStep - travel) / m.northRate < -std::max(MAX_NEGATIVE_MS, MAX_SIGMAS * m.sigmaMs);
     if (negative || m.sigmaPx > MAX_SIGMA_STEPS * northStep)
         m.result = Result::Erratic;
     else if (m.px >= 0.7 * northSteps * northStep)

@@ -251,6 +251,12 @@ public:
         bool ok = m_client.GetBool(Endpoint(property), value, errorCode);
         return Checked(ok, property, *errorCode);
     }
+
+    bool GetInt(const char *property, int *value, long *errorCode) override
+    {
+        bool ok = m_client.GetInt(Endpoint(property), value, errorCode);
+        return Checked(ok, property, *errorCode);
+    }
 };
 
 } // namespace

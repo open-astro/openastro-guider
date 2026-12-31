@@ -849,9 +849,8 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
         takeSubframe = false;
     }
 
-    // Without a frame yet, the full size is the max size divided by the binning. That may be larger than the actual
-    // frame, but setting a larger size should request the full binned frame, which we want. A frame far smaller than
-    // that is not the full size either: asking for its size would keep the camera at it.
+    // Without a frame yet, the full size is the max size divided by the binning, or the camera's own size below. A
+    // frame far smaller than that is not the full size either: asking for its size would keep the camera at it.
     const wxSize estimate(m_maxSize.x / HwBinning, m_maxSize.y / HwBinning);
     Readout readout;
     readout.fullSizeKnown = AlpacaFrame::IsWholeFrame(FrameSize.x, FrameSize.y, estimate.x, estimate.y, false);
@@ -882,6 +881,20 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
             return CaptureFailed(callError, _("The Alpaca camera failed to set binning"));
         }
         m_curBin = HwBinning;
+    }
+
+    // The estimate may be a few pixels more than the camera takes, and some refuse the exposure then
+    if (!takeSubframe && !readout.fullSizeKnown)
+    {
+        int numX = 0;
+        int numY = 0;
+        if (m_client->GetInt(wxString::Format("camera/%ld/numx", m_deviceNumber), &numX) &&
+            m_client->GetInt(wxString::Format("camera/%ld/numy", m_deviceNumber), &numY) &&
+            AlpacaFrame::IsOwnFullSize(numX, numY, estimate.x, estimate.y))
+        {
+            readout.fullSize.Set(numX, numY);
+            readout.roi = roi = wxRect(readout.fullSize);
+        }
     }
 
     // Set the region if it is not the one the camera has. A failure is not the capture's yet: some Alpaca servers do
