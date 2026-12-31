@@ -91,6 +91,8 @@ the faults lane, on a fake that answers ImageBytes, with one calibration (a long
                           guiding going on with the same star and lock position and the secondary stars found again
                           (#187); apply's refusals, and min-move applied with a valid JSON response (#184); a run
                           started from looping guides and ends looping
+  Guiding Assistant and   a 160 s run that loses the star for 90 s (#344): the run ends by itself with its
+  a lost star             recommendations and the daemon still answers
   stalled mount           #142 T2g: every telescope request 150 ms late while guiding: guiding converges, each
                           pulse costs 4 requests (the fake's per-endpoint count, so an extra poll shows up) and each
                           GuideStep's MoveTime its pulses plus 3-4 x the latency per axis; one PulseGuide held 35 s:
@@ -166,6 +168,11 @@ RECONNECT_MAX = 3
 RETRY_FIRST_S, RETRY_SECOND_S = 15, 30
 # a GA run's shortest duration (guiding_assistant_start), never reached: each run here is stopped
 GA_DURATION_S = 60
+# A run long enough for the 2-minute windows of its min-move estimate (over 144 s), and the cloud in it: from
+# GA_CLOUD_AFTER_S for GA_CLOUD_S, over the minute that the windows overlap by (#344)
+GA_LONG_DURATION_S = 160
+GA_CLOUD_AFTER_S = 30
+GA_CLOUD_S = 90
 
 # #142 T2g, a mount that answers late or not at all. The telescope requests of one guide pulse
 # (ScopeAlpaca::Guide): the slewing check, the ispulseguiding check before the pulse and the one after it, the
@@ -1903,6 +1910,34 @@ MAX_GUIDESTEP_GAP_S = 15
 MUTATION_ENDED = GUIDE_FAILURES + ("StarLost",)
 
 
+def scenario_ga_lost_star(lane):
+    """#344: a long GA run that loses the star for over a minute ends, and the daemon answers. The min-move search ran
+    for ever in the main event loop, so no RPC was answered again until the daemon was killed."""
+    cli = lane.cli
+    expect(cli.call("get_app_state") == "Guiding", "not guiding")
+    mark = cli.mark()
+    cli.call("guiding_assistant_start", {"duration_s": GA_LONG_DURATION_S, "measure_backlash": False})
+    cli.wait_events(mark, "GuidingAssistantProgress", timeout=60, abort_on=("GuidingAssistantDone",))
+    time.sleep(GA_CLOUD_AFTER_S)
+    try:
+        lane.fake.clouds(100000, e2e.CLOUD_DIM)
+        time.sleep(GA_CLOUD_S)
+    finally:
+        lane.fake.clouds(0, e2e.CLOUD_DIM)
+    lost = len(cli.events_since(mark, ("StarLost",)))
+    expect(lost > 0, "no StarLost while clouded")
+    st = cli.call("guiding_assistant_get_status")
+    expect(st.get("state") == "measuring", f"the run did not outlast the cloud: {st}")
+    done = cli.wait_events(mark, "GuidingAssistantDone", timeout=GA_LONG_DURATION_S, abort_on=("GuidingStopped",))[0]
+    st = cli.call("guiding_assistant_get_status", timeout=10)
+    expect(done.get("state") == "done" and st.get("state") == "done", f"GuidingAssistantDone {strip(done)}, status {st}")
+    recs = st["recommendations"]
+    expect(recs["min_move_dec_px"] > 0 and recs["min_move_ra_px"] > 0, f"recommendations {recs}")
+    expect(cli.call("get_app_state") == "Guiding", "not guiding after the run")
+    return (f"{lost} StarLost in {GA_CLOUD_S} s, then {st['state']} with {st['samples']} samples over "
+            f"{st['elapsed_s']:.0f} s, min-move {recs['min_move_ra_px']} / {recs['min_move_dec_px']} px")
+
+
 def telescope_requests(fake, clear=False):
     return fake.request("GET", "/fake/requests" + ("?clear=1" if clear else ""))["telescope"]
 
@@ -2516,6 +2551,7 @@ def run_faults(lane, args):
             ("Alpaca server killed during a startexposure and back while guiding (#211, #237)",
              fake_killed(scenario_fake_killed_mid_request), True),
             ("Guiding Assistant start/stop/apply and restore", lambda: scenario_guiding_assistant(lane), True),
+            ("Guiding Assistant run that loses the star for 90 s (#344)", lambda: scenario_ga_lost_star(lane), True),
             ("telescope answering 150 ms late while guiding (#142 T2g)", lambda: scenario_telescope_latency(lane),
              True),
             ("one PulseGuide held 35 s while guiding (#142 T2g)", lambda: scenario_stalled_pulse(lane), True),

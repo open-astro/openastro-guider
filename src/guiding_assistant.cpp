@@ -81,8 +81,9 @@ struct GADetails
 
 static const int GA_MAX_HISTORY = 3;
 
-// A guide step as an unguided GA sample, in mount-axis coordinates
-static ga_math::Sample MakeGASample(const GuideStepInfo& info)
+// A guide step as an unguided GA sample, in mount-axis coordinates. sampleSecs is the run's monotonic time: not
+// info.time, a wxStopWatch, which reads the wall clock and jumps with a step of it (#344)
+static ga_math::Sample MakeGASample(const GuideStepInfo& info, double sampleSecs)
 {
     double ra = info.mountOffset.X;
     double dec = info.mountOffset.Y;
@@ -96,8 +97,7 @@ static ga_math::Sample MakeGASample(const GuideStepInfo& info)
     ga_math::Sample s;
     s.ra = ra;
     s.dec = dec;
-    s.time = info.time;
-    s.wallSecs = wxGetCurrentTime();
+    s.time = sampleSecs;
     s.snr = info.starSNR;
     s.mass = info.starMass;
     return s;
@@ -814,8 +814,8 @@ static void HeadlessGAGuideStep(const GuideStepInfo& info)
     s_ga.waitingForGuiding = false;
     if (s_ga.stats.Count() == 0)
         s_ga.sampling.Start();
-    s_ga.stats.AddSample(MakeGASample(info));
-    s_ga.elapsedS = HeadlessGASamplingElapsed();
+    s_ga.elapsedS = s_ga.sampling.ElapsedS();
+    s_ga.stats.AddSample(MakeGASample(info, s_ga.elapsedS));
 
     EvtServer.NotifyGuidingAssistantProgress();
 
