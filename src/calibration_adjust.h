@@ -70,6 +70,12 @@ constexpr double IMAGE_SCALE_TOLERANCE = 0.01;
 // A rotator move (degrees) larger than this rotates the calibration
 constexpr double ROTATOR_TOLERANCE_DEG = 0.05;
 
+// A move (degrees) larger than this clears the calibration when the way the camera turned is not known
+// (RotatorAngleKind::MechanicalReversed). Leaving a smaller one out puts the angles off by the move at most: 2 deg
+// mixes 3.5% of one axis into the other, no more than a calibration's own angle error (1 px of star noise over its 25 px
+// is 2.3 deg), and is not worth a new calibration. The angle saved with the calibration stays, so that small moves add up.
+constexpr double ROTATOR_UNKNOWN_DIRECTION_TOLERANCE_DEG = 2.0;
+
 // Whether mount guide speeds now (curRa, curDec) differ from the calibration's (calRa, calDec,
 // both > 0) by more than GUIDE_SPEED_TOLERANCE on either axis
 bool GuideSpeedsChanged(double calRa, double calDec, double curRa, double curDec);
@@ -140,13 +146,14 @@ PointingPlan PlanPointing(const PointingInput& in);
 // The second half: decided from the calibration Mount has after the flip
 enum class RotatorAction
 {
-    None, // no rotator, or it has not moved
+    None, // no rotator, or it has not moved enough to matter
     UnknownAtCalibration, // alert and record the rotator angle, with no change to the angles
     // the angle could not be read: alert, and keep the calibration and its rotator angle for the next guide start
     ReadFailed,
     // How the camera turned since the calibration cannot be known: the calibration holds another kind of rotator angle
-    // (saved before #346, or the driver or its Reverse changed), or the rotator turned with the driver's Reverse on
-    // (RotatorAngleKind::MechanicalReversed). Alert, and Mount clears the calibration, so guiding calibrates first.
+    // (saved before #346, or the driver or its Reverse changed), or the rotator turned by more than
+    // ROTATOR_UNKNOWN_DIRECTION_TOLERANCE_DEG with the driver's Reverse on. Alert, and Mount clears the calibration,
+    // so guiding calibrates first.
     TurnUnknown,
     Rotate, // Mount stores the calibration with both angles turned by the rotator's move
 };
@@ -162,8 +169,8 @@ struct PointingFinish
     double clampedDeclination = 0.; // the Dec the compensation used, held within +-89 deg
     double xRate = 0.; // the RA rate to guide with: compensated, or the calibration's
 };
-PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, const RotatorAngle& newRotatorAngle,
-                              bool rotatorDirectionByHand, bool decCompEnabled, double decCompLimit);
+// cal is the calibration after the flip; in.cal, the one before it, is not read
+PointingFinish FinishPointing(const CalibrationRecord& cal, const PointingInput& in);
 
 // Both halves on a value copy of the state, as Mount runs them when the mount is calibrated at the flip
 // (calibratedAtFlip): each of Mount's SetCalibration calls stores the record it is given (isValid true)

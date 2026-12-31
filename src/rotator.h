@@ -59,7 +59,7 @@ public:
     // get the display name of the rotator device
     virtual wxString Name() const = 0;
 
-    // get the rotator angle, with ROTATOR_POSITION_ERROR for its degrees in case of error
+    // get the rotator angle, RotatorAngleKind::ReadFailed in case of error
     virtual RotatorAngle Position() const = 0;
 
     bool IsReversed() const;

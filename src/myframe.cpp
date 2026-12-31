@@ -1414,42 +1414,12 @@ void MyFrame::SetAutoLoadCalibration(bool val)
     }
 }
 
-inline static GuideParity guide_parity(int p)
-{
-    switch (p)
-    {
-    case GUIDE_PARITY_EVEN:
-        return GUIDE_PARITY_EVEN;
-    case GUIDE_PARITY_ODD:
-        return GUIDE_PARITY_ODD;
-    default:
-        return GUIDE_PARITY_UNKNOWN;
-    }
-}
-
 static void load_calibration(Mount *mnt)
 {
-    wxString prefix = "/" + mnt->GetMountClassName() + "/calibration/";
-    if (!pConfig->Profile.HasEntry(prefix + "timestamp"))
-        return;
-
     Calibration cal;
-    cal.xRate = pConfig->Profile.GetDouble(prefix + "xRate", 1.0);
-    cal.yRate = pConfig->Profile.GetDouble(prefix + "yRate", 1.0);
-    cal.binning = (unsigned short) pConfig->Profile.GetInt(prefix + "binning", 1);
-    cal.xAngle = pConfig->Profile.GetDouble(prefix + "xAngle", 0.0);
-    cal.yAngle = pConfig->Profile.GetDouble(prefix + "yAngle", M_PI / 2.0);
-    cal.declination = pConfig->Profile.GetDouble(prefix + "declination", 0.0);
-    int t = pConfig->Profile.GetInt(prefix + "pierSide", PIER_SIDE_UNKNOWN);
-    cal.pierSide = t == PIER_SIDE_EAST ? PIER_SIDE_EAST : t == PIER_SIDE_WEST ? PIER_SIDE_WEST : PIER_SIDE_UNKNOWN;
-    cal.raGuideParity = guide_parity(pConfig->Profile.GetInt(prefix + "raGuideParity", GUIDE_PARITY_UNKNOWN));
-    cal.decGuideParity = guide_parity(pConfig->Profile.GetInt(prefix + "decGuideParity", GUIDE_PARITY_UNKNOWN));
-    cal.rotatorAngle.degrees = pConfig->Profile.GetDouble(prefix + "rotatorAngle", ROTATOR_POSITION_UNKNOWN);
-    cal.rotatorAngle.kind =
-        RotatorAngleKindFromInt(pConfig->Profile.GetInt(prefix + "rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky)));
-    cal.isValid = true;
-
-    mnt->SetCalibration(cal);
+    mnt->GetLastCalibration(&cal);
+    if (cal.isValid)
+        mnt->SetCalibration(cal);
 }
 
 void MyFrame::LoadCalibration()

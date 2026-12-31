@@ -38,6 +38,7 @@
 #include "calibration_codec.h"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -63,6 +64,39 @@ int GuideParityFromInt(int val)
     }
 }
 
+namespace
+{
+
+    // rotatorAngle in the profile when there is no angle, as every version has written it
+    constexpr double STORED_ROTATOR_UNKNOWN = -888.;
+    // and when the read failed, before #346: it was taken for an angle, and negated with a reversed rotator
+    constexpr double STORED_ROTATOR_ERROR = 999.;
+
+    void SaveRotatorAngle(Store& store, const RotatorAngle& angle)
+    {
+        store.SetDouble("rotatorAngle", angle.Known() ? angle.degrees : STORED_ROTATOR_UNKNOWN);
+        store.SetInt("rotatorAngleKind", static_cast<int>(angle.kind));
+    }
+
+    // A calibration saved before #346 has no kind: a sky angle, unless its number says there is none
+    RotatorAngle LoadRotatorAngle(Store& store)
+    {
+        double degrees = store.GetDouble("rotatorAngle", STORED_ROTATOR_UNKNOWN);
+        int kind = store.GetInt("rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky));
+
+        if (std::fabs(degrees) == STORED_ROTATOR_ERROR || kind == static_cast<int>(RotatorAngleKind::ReadFailed))
+            return { 0., RotatorAngleKind::ReadFailed };
+        if (degrees == STORED_ROTATOR_UNKNOWN || kind == static_cast<int>(RotatorAngleKind::None))
+            return RotatorAngle();
+        if (kind == static_cast<int>(RotatorAngleKind::Mechanical))
+            return { degrees, RotatorAngleKind::Mechanical };
+        if (kind == static_cast<int>(RotatorAngleKind::MechanicalReversed))
+            return { degrees, RotatorAngleKind::MechanicalReversed };
+        return { degrees, RotatorAngleKind::Sky };
+    }
+
+} // namespace
+
 void SaveCalibration(Store& store, const CalibrationRecord& cal, const std::string& timestamp)
 {
     store.SetString("timestamp", timestamp);
@@ -75,8 +109,7 @@ void SaveCalibration(Store& store, const CalibrationRecord& cal, const std::stri
     store.SetInt("pierSide", cal.pierSide);
     store.SetInt("raGuideParity", cal.raGuideParity);
     store.SetInt("decGuideParity", cal.decGuideParity);
-    store.SetDouble("rotatorAngle", cal.rotatorAngle.degrees);
-    store.SetInt("rotatorAngleKind", static_cast<int>(cal.rotatorAngle.kind));
+    SaveRotatorAngle(store, cal.rotatorAngle);
 }
 
 bool LoadCalibration(Store& store, CalibrationRecord *cal)
@@ -89,13 +122,12 @@ bool LoadCalibration(Store& store, CalibrationRecord *cal)
     cal->yRate = store.GetDouble("yRate", 1.0);
     cal->binning = (unsigned short) store.GetInt("binning", 1);
     cal->xAngle = store.GetDouble("xAngle", 0.0);
-    cal->yAngle = store.GetDouble("yAngle", 0.0);
+    cal->yAngle = store.GetDouble("yAngle", M_PI / 2.0);
     cal->declination = store.GetDouble("declination", 0.0);
     cal->pierSide = PierSideFromInt(store.GetInt("pierSide", PIER_SIDE_UNKNOWN));
     cal->raGuideParity = GuideParityFromInt(store.GetInt("raGuideParity", GUIDE_PARITY_UNKNOWN));
     cal->decGuideParity = GuideParityFromInt(store.GetInt("decGuideParity", GUIDE_PARITY_UNKNOWN));
-    cal->rotatorAngle.degrees = store.GetDouble("rotatorAngle", ROTATOR_POSITION_UNKNOWN);
-    cal->rotatorAngle.kind = RotatorAngleKindFromInt(store.GetInt("rotatorAngleKind", static_cast<int>(RotatorAngleKind::Sky)));
+    cal->rotatorAngle = LoadRotatorAngle(store);
     cal->timestamp = timestamp;
     cal->isValid = true;
     return true;

@@ -882,10 +882,11 @@ static void HeadlessGACheckAppState()
             return;
         if (s_ga.waitingForGuiding && guider->IsCalibrating())
         {
-            // entering guiding cleared the calibration (an image scale change, #255); the run's guide output is
-            // disabled, so it cannot calibrate
-            HeadlessGAFail(_("the calibration was cleared when guiding started (the image scale changed) - calibrate "
-                             "before running the Guiding Assistant"));
+            // entering guiding cleared the calibration (an image scale change, #255, or a rotator turn that is not
+            // known, #346); the run's guide output is disabled, so it cannot calibrate
+            HeadlessGAFail(_("the calibration was cleared when guiding started (the image scale changed, or it is "
+                             "not known how the rotator turned the camera) - calibrate before running the Guiding "
+                             "Assistant"));
             return;
         }
         if (s_ga.waitingForGuiding && guider->IsCalibratingOrGuiding())

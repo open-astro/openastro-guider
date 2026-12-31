@@ -83,7 +83,7 @@ struct Calibration
     double xAngle = 0.;
     double yAngle = 0.;
     double declination = UNKNOWN_DECLINATION; // radians, or UNKNOWN_DECLINATION
-    RotatorAngle rotatorAngle = { 0., RotatorAngleKind::Sky };
+    RotatorAngle rotatorAngle;
     unsigned short binning = 1;
     PierSide pierSide = PIER_SIDE_UNKNOWN;
     GuideParity raGuideParity = GUIDE_PARITY_UNKNOWN;

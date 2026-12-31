@@ -69,7 +69,9 @@ CalibrationRecord CalibratedAt(const RotatorAngle& angle)
 
 PointingFinish GuideWith(const CalibrationRecord& cal, const RotatorAngle& angle)
 {
-    return FinishPointing(cal, calibration_codec::UNKNOWN_DEC, angle, false, true, 1.);
+    PointingInput in;
+    in.newRotatorAngle = angle;
+    return FinishPointing(cal, in);
 }
 
 // A camera on the sky, from first principles: where its x axis points (from North towards East), and whether the view is
@@ -157,14 +159,14 @@ TEST(RotatorAngle, AnotherFailureDoesNotSwitchToPosition)
     {
         FakeRotator rot;
         rot.mechanicalError = error;
-        EXPECT_EQ(rot.Read().degrees, ROTATOR_POSITION_ERROR) << error;
+        EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed) << error;
         EXPECT_EQ(rot.reads, std::vector<std::string> { "mechanicalposition" }) << error;
     }
 
     FakeRotator rot;
     rot.mechanicalError = 404;
     rot.positionError = 500;
-    EXPECT_EQ(rot.Read().degrees, ROTATOR_POSITION_ERROR);
+    EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed);
 }
 
 TEST(RotatorAngle, TheDriversReverseIsPartOfTheKind)
@@ -175,19 +177,16 @@ TEST(RotatorAngle, TheDriversReverseIsPartOfTheKind)
     rot.reverseError = GuideRateProbe::kNotImplemented;
     EXPECT_EQ(rot.Read().kind, RotatorAngleKind::Mechanical);
     rot.reverseError = 500;
-    EXPECT_EQ(rot.Read().degrees, ROTATOR_POSITION_ERROR);
+    EXPECT_EQ(rot.Read().kind, RotatorAngleKind::ReadFailed);
 }
 
 TEST(RotatorAngle, NoRotatorAndAFailedReadAreNotKnownAngles)
 {
+    EXPECT_EQ(RotatorAngle().kind, RotatorAngleKind::None);
     EXPECT_FALSE(RotatorAngle().Known());
-    EXPECT_FALSE((RotatorAngle { ROTATOR_POSITION_ERROR, RotatorAngleKind::Sky }).Known());
-    // a failed read of a reversed rotator, as versions before #346 saved it
-    EXPECT_FALSE((RotatorAngle { -ROTATOR_POSITION_ERROR, RotatorAngleKind::Sky }).Known());
-    EXPECT_TRUE((RotatorAngle { -350., RotatorAngleKind::Mechanical }).Known());
-    EXPECT_EQ(RotatorAngleKindFromInt(1), RotatorAngleKind::Mechanical);
-    EXPECT_EQ(RotatorAngleKindFromInt(2), RotatorAngleKind::MechanicalReversed);
-    EXPECT_EQ(RotatorAngleKindFromInt(7), RotatorAngleKind::Sky);
+    EXPECT_FALSE((RotatorAngle { 0., RotatorAngleKind::ReadFailed }).Known());
+    for (RotatorAngleKind kind : { RotatorAngleKind::Sky, RotatorAngleKind::Mechanical, RotatorAngleKind::MechanicalReversed })
+        EXPECT_TRUE((RotatorAngle { 0., kind }).Known());
 }
 
 TEST(RotatorCalibration, ASyncLeavesTheCalibrationAlone)
@@ -267,6 +266,58 @@ TEST(RotatorCalibration, WithTheDriversReverseOnATurnClearsTheCalibrationAndASyn
     rot.reverse = true;
     rot.mechanical = 360. - rot.mechanical;
     EXPECT_EQ(GuideWith(cal, rot.Read()).rotator, RotatorAction::TurnUnknown);
+}
+
+TEST(RotatorCalibration, WithTheDriversReverseOnSmallMovesAreLeftOutUntilTheyAddUp)
+{
+    FakeRotator rot;
+    rot.reverse = true;
+    PointingInput in;
+    in.cal = CalibratedAt(rot.Read());
+    in.cameraPixelSize = in.profilePixelSize = 3.75;
+    const CalibrationRecord calibrated = in.cal;
+
+    // each guide start goes on with the calibration the one before left
+    for (double total : { 0.2, 0.8, 1.4, 1.9 })
+    {
+        rot.mechanical = 100. + total;
+        in.newRotatorAngle = rot.Read();
+        PointingResult r = AdjustForPointing(in);
+        EXPECT_EQ(r.finish.rotator, RotatorAction::None) << total;
+        EXPECT_FALSE(r.calibrationCleared) << total;
+        EXPECT_EQ(r.cal.xAngle, calibrated.xAngle) << total;
+        EXPECT_EQ(r.cal.rotatorAngle.degrees, 100.) << total; // still measured from the calibration
+        in.cal = r.cal;
+    }
+    rot.mechanical = 102.5;
+    in.newRotatorAngle = rot.Read();
+    EXPECT_TRUE(AdjustForPointing(in).calibrationCleared);
+
+    // with Reverse off the direction is known, and 0.2 deg is followed
+    rot = FakeRotator();
+    CalibrationRecord cal = CalibratedAt(rot.Read());
+    rot.Turn(0.2);
+    EXPECT_EQ(GuideWith(cal, rot.Read()).rotator, RotatorAction::Rotate);
+}
+
+TEST(RotatorCalibration, AClearedCalibrationIsNotDecCompensated)
+{
+    // calibrated at Dec 70, guiding at the equator: both the rate and its Alert would be for a calibration that is gone
+    PointingInput in;
+    in.newDeclination = 0.;
+    in.decCompLimit = 85. * M_PI / 180.;
+    CalibrationRecord cal = CalibratedAt({ 100., RotatorAngleKind::Mechanical });
+    cal.declination = 70. * M_PI / 180.;
+    in.newRotatorAngle = cal.rotatorAngle;
+    EXPECT_TRUE(FinishPointing(cal, in).decCompensated);
+    EXPECT_TRUE(FinishPointing(cal, in).decComp.alert);
+
+    in.newRotatorAngle.kind = RotatorAngleKind::MechanicalReversed;
+    PointingFinish f = FinishPointing(cal, in);
+    EXPECT_EQ(f.rotator, RotatorAction::TurnUnknown);
+    EXPECT_FALSE(f.decCompensated);
+    EXPECT_FALSE(f.decComp.alert);
+    EXPECT_EQ(f.xRate, cal.xRate);
 }
 
 TEST(RotatorCalibration, AnOldCalibrationStillWorksOnADriverWithOnlyASkyAngle)

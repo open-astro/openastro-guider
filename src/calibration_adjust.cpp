@@ -105,17 +105,18 @@ namespace
 
     RotatorAction DecideRotator(const RotatorAngle& atCalibration, const RotatorAngle& now)
     {
-        if (now.degrees == ROTATOR_POSITION_UNKNOWN)
+        if (now.kind == RotatorAngleKind::None)
             return RotatorAction::None;
-        if (!now.Known())
+        if (now.kind == RotatorAngleKind::ReadFailed)
             return RotatorAction::ReadFailed;
         if (!atCalibration.Known())
             return RotatorAction::UnknownAtCalibration;
         if (now.kind != atCalibration.kind)
             return RotatorAction::TurnUnknown;
-        if (std::fabs(RotatorMoveDeg(atCalibration, now)) <= ROTATOR_TOLERANCE_DEG)
-            return RotatorAction::None;
-        return now.kind == RotatorAngleKind::MechanicalReversed ? RotatorAction::TurnUnknown : RotatorAction::Rotate;
+        double move = std::fabs(RotatorMoveDeg(atCalibration, now));
+        if (now.kind == RotatorAngleKind::MechanicalReversed)
+            return move > ROTATOR_UNKNOWN_DIRECTION_TOLERANCE_DEG ? RotatorAction::TurnUnknown : RotatorAction::None;
+        return move > ROTATOR_TOLERANCE_DEG ? RotatorAction::Rotate : RotatorAction::None;
     }
 
     // What a rotator move is multiplied by before it is taken off the calibration's angles (#357): +1 when the
@@ -125,12 +126,15 @@ namespace
     // sky's directions turn by da the other way in the image. In pixel angles (x right, y down) East is at North + 90
     // deg in a mirrored view and at North - 90 deg in an unmirrored one: the angles change by -da or by +da.
     //
-    // Which of the two it is comes from the calibration. An even RA parity puts xAngle at East, an odd one at West; an
-    // even Dec parity puts yAngle at South, an odd one at North. With equal parities xAngle - yAngle is then the
-    // angle from North to East or + 180, +-180 of YAngleError in a mirrored view and 0 in an unmirrored one; with
-    // different parities it is the other way round. The pier side takes no part: a meridian flip turns the camera
-    // by 180 deg, which mirrors nothing, and what it does to the Dec motor changes the Dec parity and YAngleError
-    // together (FlipCalibrationData).
+    // Which of the two it is comes from the calibration. A pulse that moves the scope one way moves the star the other
+    // way in the image. An even RA parity means a West pulse moves the scope West and so the star East; xAngle is the
+    // opposite of the star's motion, West (with an odd parity, East). An even Dec parity means a North pulse moves the
+    // star South; yAngle is that motion, South (odd: North). So with equal parities xAngle - yAngle is the angle from
+    // South to West, or from North to East, which is the same: +90 deg in a mirrored view and -90 in an unmirrored
+    // one, and YAngleError, xAngle - yAngle + 90, is 180 or 0. With different parities one of the two axes is
+    // reversed, and it is 0 or 180. The pier side takes no part: a meridian flip turns the camera by 180 deg, which
+    // mirrors nothing, and what it does to the Dec motor changes the Dec parity and YAngleError together
+    // (FlipCalibrationData).
     //
     // A parity is unknown when the mount does not report its position (or with no Dec guiding). Then the view is
     // taken as mirrored, as an off-axis guider's one prism makes it and as every version before did.
@@ -230,16 +234,18 @@ PointingPlan PlanPointing(const PointingInput& in)
     return plan;
 }
 
-PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, const RotatorAngle& newRotatorAngle,
-                              bool rotatorDirectionByHand, bool decCompEnabled, double decCompLimit)
+PointingFinish FinishPointing(const CalibrationRecord& cal, const PointingInput& in)
 {
     PointingFinish f;
+    f.xRate = cal.xRate;
 
-    f.rotator = DecideRotator(cal.rotatorAngle, newRotatorAngle);
+    f.rotator = DecideRotator(cal.rotatorAngle, in.newRotatorAngle);
+    if (f.rotator == RotatorAction::TurnUnknown)
+        return f; // the calibration is cleared: nothing is left to compensate
     if (f.rotator == RotatorAction::Rotate)
     {
-        f.rotatorDeltaDeg = RotatorMoveDeg(cal.rotatorAngle, newRotatorAngle);
-        double da = Radians(f.rotatorDeltaDeg) * (rotatorDirectionByHand ? 1. : RotatorTurnSign(cal));
+        f.rotatorDeltaDeg = RotatorMoveDeg(cal.rotatorAngle, in.newRotatorAngle);
+        double da = Radians(f.rotatorDeltaDeg) * (in.rotatorDirectionByHand ? 1. : RotatorTurnSign(cal));
         f.xAngle = NormAngle(cal.xAngle - da);
         f.yAngle = NormAngle(cal.yAngle - da);
     }
@@ -250,16 +256,15 @@ PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclinatio
     std::optional<double> nowDec;
     if (cal.declination != UNKNOWN_DEC)
         calDec = cal.declination;
-    if (newDeclination != UNKNOWN_DEC)
-        nowDec = newDeclination;
+    if (in.newDeclination != UNKNOWN_DEC)
+        nowDec = in.newDeclination;
 
-    f.decComp = calibration_transform::DecideDecComp(calDec, nowDec, decCompLimit);
-    f.clampedDeclination = newDeclination;
-    f.xRate = cal.xRate;
-    if (f.decComp.compensate && decCompEnabled)
+    f.decComp = calibration_transform::DecideDecComp(calDec, nowDec, in.decCompLimit);
+    f.clampedDeclination = in.newDeclination;
+    if (f.decComp.compensate && in.decCompEnabled)
     {
         // Don't do a full dec comp too close to pole - xRate will become a huge number and will cause problems downstream
-        f.clampedDeclination = std::max(Radians(-89.0), std::min(Radians(89.0), newDeclination));
+        f.clampedDeclination = std::max(Radians(-89.0), std::min(Radians(89.0), in.newDeclination));
         f.xRate = calibration_transform::CompensatedRaRate(cal.xRate, cal.declination, f.clampedDeclination);
         f.decCompensated = true;
     }
@@ -299,8 +304,7 @@ PointingResult AdjustForPointing(const PointingInput& in, bool calibratedAtFlip)
         r.flipped = true;
     }
 
-    r.finish = FinishPointing(r.cal, in.newDeclination, in.newRotatorAngle, in.rotatorDirectionByHand, in.decCompEnabled,
-                              in.decCompLimit);
+    r.finish = FinishPointing(r.cal, in);
 
     switch (r.finish.rotator)
     {

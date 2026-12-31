@@ -180,7 +180,7 @@ TEST(CalibrationCodec, NoTimestampIsNoSavedCalibrationAndLeavesTheRecordAlone)
 TEST(CalibrationCodec, MissingKeysTakeTheirDefaults)
 {
     // A calibration with only a timestamp. The declination default is 0 (the equator), not
-    // UNKNOWN_DECLINATION, and yAngle's is 0, not pi/2: pinned as they are.
+    // UNKNOWN_DECLINATION: pinned as it is. yAngle's is square to xAngle's.
     MapStore store;
     store.strings["timestamp"] = "t";
 
@@ -190,12 +190,12 @@ TEST(CalibrationCodec, MissingKeysTakeTheirDefaults)
     EXPECT_EQ(got.yRate, 1.0);
     EXPECT_EQ(got.binning, 1);
     EXPECT_EQ(got.xAngle, 0.0);
-    EXPECT_EQ(got.yAngle, 0.0);
+    EXPECT_EQ(got.yAngle, M_PI / 2.0);
     EXPECT_EQ(got.declination, 0.0);
     EXPECT_EQ(got.pierSide, PIER_SIDE_UNKNOWN);
     EXPECT_EQ(got.raGuideParity, GUIDE_PARITY_UNKNOWN);
     EXPECT_EQ(got.decGuideParity, GUIDE_PARITY_UNKNOWN);
-    EXPECT_EQ(got.rotatorAngle.degrees, ROTATOR_POSITION_UNKNOWN);
+    EXPECT_EQ(got.rotatorAngle.kind, RotatorAngleKind::None);
     EXPECT_TRUE(got.isValid);
 }
 
@@ -211,6 +211,52 @@ TEST(CalibrationCodec, ARotatorAngleWithNoKindIsASkyAngle)
     CalibrationRecord got;
     ASSERT_TRUE(LoadCalibration(store, &got));
     EXPECT_EQ(got.rotatorAngle.degrees, 12.5);
+    EXPECT_EQ(got.rotatorAngle.kind, RotatorAngleKind::Sky);
+}
+
+// What versions before #346 saved in place of an angle: -888 for no rotator; for a failed read -999, or 999 with the
+// rotator reversed
+TEST(CalibrationCodec, OldValuesForNoRotatorAngleAreNotAngles)
+{
+    struct Case
+    {
+        double saved;
+        RotatorAngleKind kind;
+    };
+    for (const Case& c : { Case { -888., RotatorAngleKind::None }, Case { -999., RotatorAngleKind::ReadFailed },
+                           Case { 999., RotatorAngleKind::ReadFailed }, Case { -350., RotatorAngleKind::Sky } })
+    {
+        MapStore store;
+        SaveCalibration(store, Sample(), "t");
+        store.doubles["rotatorAngle"] = c.saved;
+        store.ints.erase("rotatorAngleKind");
+        CalibrationRecord got;
+        ASSERT_TRUE(LoadCalibration(store, &got));
+        EXPECT_EQ(got.rotatorAngle.kind, c.kind) << c.saved;
+    }
+}
+
+TEST(CalibrationCodec, EveryKindOfRotatorAngleRoundTrips)
+{
+    for (RotatorAngleKind kind : { RotatorAngleKind::ReadFailed, RotatorAngleKind::None, RotatorAngleKind::Sky,
+                                   RotatorAngleKind::Mechanical, RotatorAngleKind::MechanicalReversed })
+    {
+        MapStore store;
+        CalibrationRecord c = Sample();
+        c.rotatorAngle = { 12.5, kind };
+        SaveCalibration(store, c, "t");
+        CalibrationRecord got;
+        ASSERT_TRUE(LoadCalibration(store, &got));
+        EXPECT_EQ(got.rotatorAngle.kind, kind);
+        // an older version reads the number alone, and knows -888 as no angle
+        EXPECT_EQ(store.doubles["rotatorAngle"], c.rotatorAngle.Known() ? 12.5 : -888.);
+    }
+    MapStore store;
+    SaveCalibration(store, Sample(), "t");
+    store.doubles["rotatorAngle"] = 12.5;
+    store.ints["rotatorAngleKind"] = 7; // not a kind
+    CalibrationRecord got;
+    ASSERT_TRUE(LoadCalibration(store, &got));
     EXPECT_EQ(got.rotatorAngle.kind, RotatorAngleKind::Sky);
 }
 

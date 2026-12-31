@@ -34,9 +34,12 @@
 #ifndef ROTATOR_ANGLE_H_INCLUDED
 #define ROTATOR_ANGLE_H_INCLUDED
 
-// The values are saved with a calibration. One saved before #346 has none, and holds a sky angle.
+// The kinds of angle are saved with a calibration (calibration_codec). One saved before #346 has none, and holds a sky
+// angle.
 enum class RotatorAngleKind
 {
+    ReadFailed = -2, // no angle: the read failed
+    None = -1, // no angle: no rotator, or not connected
     Sky = 0, // Alpaca position: a sync changes it although nothing turns
     Mechanical = 1, // Alpaca mechanicalposition: changes only when the rotator turns
     // mechanicalposition with the driver's Reverse on. position then counts the other way; whether mechanicalposition
@@ -45,20 +48,12 @@ enum class RotatorAngleKind
     MechanicalReversed = 2,
 };
 
-// A stored kind, with any value that is not one of the enum's read as Sky
-RotatorAngleKind RotatorAngleKindFromInt(int val);
-
-// RotatorAngle::degrees when there is no angle; both can be in a saved calibration
-constexpr double ROTATOR_POSITION_UNKNOWN = -888.; // no rotator, or not connected
-constexpr double ROTATOR_POSITION_ERROR = -999.; // the read failed
-
 struct RotatorAngle
 {
-    double degrees = ROTATOR_POSITION_UNKNOWN;
-    RotatorAngleKind kind = RotatorAngleKind::Sky;
+    double degrees = 0.; // meaningful only when Known()
+    RotatorAngleKind kind = RotatorAngleKind::None;
 
-    // Whether degrees is an angle. Before #346 a failed read was saved as an angle, negated with a reversed rotator.
-    bool Known() const;
+    bool Known() const { return kind != RotatorAngleKind::None && kind != RotatorAngleKind::ReadFailed; }
 };
 
 // The "rotator reversed" setting: the rotator's angle grows from sky East towards North.
@@ -86,7 +81,7 @@ public:
 };
 
 // The mechanical angle, or the sky angle of a driver that has no mechanical one. Any other failure is
-// ROTATOR_POSITION_ERROR: reading the sky angle then would compare two different kinds of angle.
+// ReadFailed: reading the sky angle then would compare two different kinds of angle.
 RotatorAngle ReadRotatorAngle(RotatorProperties& rotator);
 
 #endif // ROTATOR_ANGLE_H_INCLUDED

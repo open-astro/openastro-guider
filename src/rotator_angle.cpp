@@ -34,26 +34,6 @@
 
 #include "guide_rate_probe.h"
 
-#include <cmath>
-
-RotatorAngleKind RotatorAngleKindFromInt(int val)
-{
-    switch (static_cast<RotatorAngleKind>(val))
-    {
-    case RotatorAngleKind::Mechanical:
-        return RotatorAngleKind::Mechanical;
-    case RotatorAngleKind::MechanicalReversed:
-        return RotatorAngleKind::MechanicalReversed;
-    default:
-        return RotatorAngleKind::Sky;
-    }
-}
-
-bool RotatorAngle::Known() const
-{
-    return degrees != ROTATOR_POSITION_UNKNOWN && std::fabs(degrees) != -ROTATOR_POSITION_ERROR;
-}
-
 RotatorDirection RotatorDirection::FromProfile(bool reversed, bool setWithView)
 {
     return { reversed, reversed && !setWithView };
@@ -69,7 +49,7 @@ bool RotatorDirection::Set(bool val)
 
 RotatorAngle ReadRotatorAngle(RotatorProperties& rotator)
 {
-    const RotatorAngle failed { ROTATOR_POSITION_ERROR, RotatorAngleKind::Sky };
+    const RotatorAngle failed { 0., RotatorAngleKind::ReadFailed };
     double degrees = 0.;
     long errorCode = 0;
 

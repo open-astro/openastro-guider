@@ -550,14 +550,20 @@ double Mount::yAngle() const
 
 static wxString RotAngleStr(const RotatorAngle& rotAngle)
 {
-    if (rotAngle.degrees == ROTATOR_POSITION_UNKNOWN)
+    switch (rotAngle.kind)
+    {
+    case RotatorAngleKind::None:
         return _("None");
-    if (!rotAngle.Known())
+    case RotatorAngleKind::ReadFailed:
         return "Error";
-    const char *kind = rotAngle.kind == RotatorAngleKind::Mechanical ? ""
-        : rotAngle.kind == RotatorAngleKind::MechanicalReversed      ? "(reversed)"
-                                                                     : "(sky)";
-    return wxString::Format("%.1f%s", rotAngle.degrees, kind);
+    case RotatorAngleKind::Sky:
+        return wxString::Format("%.1f(sky)", rotAngle.degrees);
+    case RotatorAngleKind::Mechanical:
+        return wxString::Format("%.1f", rotAngle.degrees);
+    case RotatorAngleKind::MechanicalReversed:
+        return wxString::Format("%.1f(reversed)", rotAngle.degrees);
+    }
+    return wxEmptyString;
 }
 
 // The profile values under a mount's "/<mount class>/calibration/" prefix, for the calibration codec (#142)
@@ -1004,6 +1010,9 @@ void Mount::AdjustCalibrationForScopePointing()
     in.newRotatorAngle = newRotatorAngle;
     in.rotatorDirectionByHand = Rotator::DirectionByHand();
     in.binning = binning;
+    in.decCompEnabled = DecCompensationEnabled();
+    in.decFlipRequired = CalibrationFlipRequiresDecFlip();
+    in.decCompLimit = Scope::DEC_COMP_LIMIT;
 
     // See if the user has changed mount guide speeds after the last calibration.  If so, raise an alert that can't be avoided
     if (pPointingSource->CanReportPosition())
@@ -1091,9 +1100,7 @@ void Mount::AdjustCalibrationForScopePointing()
         FlipCalibration();
     }
 
-    calibration_adjust::PointingFinish finish =
-        calibration_adjust::FinishPointing(ToRecord(m_cal), newDeclination, newRotatorAngle, in.rotatorDirectionByHand,
-                                           DecCompensationEnabled(), Scope::DEC_COMP_LIMIT);
+    calibration_adjust::PointingFinish finish = calibration_adjust::FinishPointing(ToRecord(m_cal), in);
 
     switch (finish.rotator)
     {
@@ -1115,7 +1122,7 @@ void Mount::AdjustCalibrationForScopePointing()
         pFrame->Alert(_("The rotator does not tell how the camera has turned since the last calibration. A new calibration "
                         "is made before guiding starts."));
         ClearCalibration();
-        break;
+        return; // no Dec compensation, nor its Alert, for a calibration that is gone
     case calibration_adjust::RotatorAction::Rotate:
     {
         Debug.Write(wxString::Format("New rotator position %.1f deg, prev = %.1f deg, delta = %.1f deg\n",
