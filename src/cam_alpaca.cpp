@@ -39,6 +39,7 @@
 # include "camera.h"
 # include "alpaca_client.h"
 # include "alpaca_errors.h"
+# include "alpaca_frame.h"
 # include "alpaca_poll.h"
 # include "connect_retry.h"
 # include "image_math.h"
@@ -618,7 +619,7 @@ bool CameraAlpaca::Connect(const wxString& camId)
 
     // defer defining FrameSize since it is not simply derivable from max size and binning
     FrameSize = UNDEFINED_FRAME_SIZE;
-    m_roi = wxRect(); // reset ROI state in case we're reconnecting
+    m_roi = wxRect(); // unknown: the camera may still have a region from before this connection (#347)
     m_captureFailures.Reset();
 
     Connected = true;
@@ -751,6 +752,79 @@ static AlpacaErrors::CallError ImageArrayError(long errorNumber, const std::stri
     return error;
 }
 
+// Sets the region the camera reads out, in binned pixels. A camera keeps it until it is set again, so the whole
+// frame is a region like any other (#347). Returns true when all four settings succeeded. A failure leaves the
+// camera with a mix of the old region and the new one, so m_roi stays empty and the next capture sends all four.
+bool CameraAlpaca::SetRegion(const wxRect& roi, AlpacaErrors::CallError *callError)
+{
+    const struct
+    {
+        const char *endpoint;
+        const char *param; // the ASCOM parameter name, PascalCase
+        int value;
+    } settings[] = {
+        { "startx", "StartX", roi.x },
+        { "starty", "StartY", roi.y },
+        { "numx", "NumX", roi.width },
+        { "numy", "NumY", roi.height },
+    };
+
+    m_roi = wxRect();
+    for (const auto& setting : settings)
+    {
+        JsonParser parser;
+        long errorCode = 0;
+        if (!m_client->Put(wxString::Format("camera/%ld/%s", m_deviceNumber, setting.endpoint),
+                           wxString::Format("%s=%d", setting.param, setting.value), parser, &errorCode, nullptr, callError))
+        {
+            Debug.Write(wxString::Format("Alpaca Camera: failed to set %s=%d, HTTP %ld (ROI may not be supported)\n",
+                                         setting.param, setting.value, errorCode));
+            return false;
+        }
+    }
+    m_roi = roi;
+    return true;
+}
+
+// Prepares img for a received picture of width x height pixels, and target to put its pixels in the frame. Returns
+// true, Capture's error result, when the picture cannot be used.
+bool CameraAlpaca::InitFrame(usImage& img, int width, int height, const Readout& readout, AlpacaFrame::Target *target)
+{
+    // With the region not set, the camera sent the whole frame (it has no regions) or a piece from an unknown place.
+    // Taking a piece as the frame would make its size the frame size, and as the subframe would move the star.
+    if (!readout.regionSet &&
+        !AlpacaFrame::IsWholeFrame(width, height, readout.fullSize.x, readout.fullSize.y, readout.fullSizeKnown))
+    {
+        Debug.Write(wxString::Format("Alpaca Camera: %dx%d picture after a failed region setting, the frame is %dx%d\n", width,
+                                     height, readout.fullSize.x, readout.fullSize.y));
+        return CaptureFailed(readout.regionError, _("The Alpaca camera failed to set the region of the picture"));
+    }
+
+    if (!readout.subframe)
+        FrameSize.Set(width, height);
+
+    if (img.Init(FrameSize))
+    {
+        pFrame->Alert(_("Memory allocation error"));
+        return true;
+    }
+
+    *target = AlpacaFrame::Target { img.ImageData, img.Size.x, 0, 0, 0, 0, width, height };
+    if (!readout.subframe)
+        return false;
+
+    const wxRect& roi = readout.roi;
+    img.Clear();
+    img.Subframe = roi;
+    // A camera with a region set may still send the whole frame: only the region's pixels are kept then
+    const bool roiSized = readout.regionSet && width == roi.width && height == roi.height;
+    Debug.Write(wxString::Format("Alpaca Camera: subframe %dx%d, server returned %dx%d (%s)\n", roi.width, roi.height, width,
+                                 height, roiSized ? "ROI" : "full-frame"));
+    *target = AlpacaFrame::Target { img.ImageData, img.Size.x, roiSized ? roi.x : 0, roiSized ? roi.y : 0,
+                                    roi.x,         roi.y,      roi.x + roi.width,    roi.y + roi.height };
+    return false;
+}
+
 bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
 {
     int duration = captureParams.duration;
@@ -781,29 +855,23 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
         takeSubframe = false;
     }
 
-    // Program the size
+    // Without a frame yet, the full size is the max size divided by the binning. That may be larger than the actual
+    // frame, but setting a larger size should request the full binned frame, which we want. A frame far smaller than
+    // that is not the full size either: asking for its size would keep the camera at it.
+    const wxSize estimate(m_maxSize.x / HwBinning, m_maxSize.y / HwBinning);
+    Readout readout;
+    readout.fullSizeKnown = AlpacaFrame::IsWholeFrame(FrameSize.x, FrameSize.y, estimate.x, estimate.y, false);
+    readout.fullSize = readout.fullSizeKnown ? FrameSize : estimate;
     if (!takeSubframe)
-    {
-        wxSize sz;
-        if (FrameSize != UNDEFINED_FRAME_SIZE)
-        {
-            // we know the actual frame size
-            sz = FrameSize;
-        }
-        else
-        {
-            // the max size divided by the binning may be larger than
-            // the actual frame, but setting a larger size should
-            // request the full binned frame which we want
-            sz.Set(m_maxSize.x / HwBinning, m_maxSize.y / HwBinning);
-        }
-        roi = wxRect(sz);
-    }
+        roi = wxRect(readout.fullSize);
+    readout.subframe = takeSubframe;
+    readout.roi = roi;
 
     // Set binning if changed
     // Use ASCOM standard parameter names: BinX and BinY (PascalCase)
     if (binning_changed)
     {
+        m_roi = wxRect(); // the camera's region is in pixels of the old binning
         wxString endpoint = wxString::Format("camera/%ld/binx", m_deviceNumber);
         wxString params = wxString::Format("BinX=%d", HwBinning);
         long errorCode = 0;
@@ -822,56 +890,9 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
         m_curBin = HwBinning;
     }
 
-    // Set ROI if changed
-    // Skip setting ROI if it's the full frame (0,0,width,height) as that's the default
-    // Some Alpaca servers don't support setting ROI or have issues with full-frame ROI
-    if (roi != m_roi)
-    {
-        bool isFullFrame = (roi.GetLeft() == 0 && roi.GetTop() == 0 && roi.GetWidth() == m_maxSize.x / HwBinning &&
-                            roi.GetHeight() == m_maxSize.y / HwBinning);
-
-        if (!isFullFrame)
-        {
-            // Only set ROI if it's not the full frame
-            // Use ASCOM standard parameter names: StartX, StartY, NumX, NumY (PascalCase)
-            wxString endpoint = wxString::Format("camera/%ld/startx", m_deviceNumber);
-            wxString params = wxString::Format("StartX=%d", roi.GetLeft());
-            long errorCode = 0;
-            JsonParser parser;
-            if (!m_client->Put(endpoint, params, parser, &errorCode))
-            {
-                Debug.Write(
-                    wxString::Format("Alpaca Camera: failed to set StartX, HTTP %ld (ROI may not be supported)\n", errorCode));
-                // Don't fail capture if ROI setting fails - continue with full frame
-            }
-
-            endpoint = wxString::Format("camera/%ld/starty", m_deviceNumber);
-            params = wxString::Format("StartY=%d", roi.GetTop());
-            if (!m_client->Put(endpoint, params, parser, &errorCode))
-            {
-                Debug.Write(
-                    wxString::Format("Alpaca Camera: failed to set StartY, HTTP %ld (ROI may not be supported)\n", errorCode));
-            }
-
-            endpoint = wxString::Format("camera/%ld/numx", m_deviceNumber);
-            params = wxString::Format("NumX=%d", roi.GetWidth());
-            if (!m_client->Put(endpoint, params, parser, &errorCode))
-            {
-                Debug.Write(
-                    wxString::Format("Alpaca Camera: failed to set NumX, HTTP %ld (ROI may not be supported)\n", errorCode));
-            }
-
-            endpoint = wxString::Format("camera/%ld/numy", m_deviceNumber);
-            params = wxString::Format("NumY=%d", roi.GetHeight());
-            if (!m_client->Put(endpoint, params, parser, &errorCode))
-            {
-                Debug.Write(
-                    wxString::Format("Alpaca Camera: failed to set NumY, HTTP %ld (ROI may not be supported)\n", errorCode));
-            }
-        }
-
-        m_roi = roi;
-    }
+    // Set the region if it is not the one the camera has. A failure is not the capture's yet: some Alpaca servers do
+    // not support regions and always send the full frame. InitFrame checks what came.
+    readout.regionSet = roi == m_roi || SetRegion(roi, &readout.regionError);
 
     // Set gain if changed. A failure is logged and the frame is taken anyway.
     if (HasGainControl)
@@ -1049,44 +1070,9 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
             return true;
         }
 
-        if (takeSubframe)
-        {
-            if (FrameSize == UNDEFINED_FRAME_SIZE)
-            {
-                Debug.Write("internal error: taking subframe before full frame\n");
-                pFrame->Alert(_("Error reading image"));
-                return true;
-            }
-
-            if (img.Init(FrameSize))
-            {
-                pFrame->Alert(_("Memory allocation error"));
-                return true;
-            }
-
-            img.Clear();
-            img.Subframe = roi;
-        }
-        else
-        {
-            FrameSize.Set(width, height);
-            if (img.Init(FrameSize))
-            {
-                pFrame->Alert(_("Memory allocation error"));
-                return true;
-            }
-        }
-
-        // A camera with a hardware subframe set may return either the ROI
-        // (Alpaca StartX/StartY/NumX/NumY) or the full frame; detect which from
-        // the returned dimensions so pixels land at the right absolute position.
-        const bool roiSized =
-            takeSubframe && width == static_cast<std::uint32_t>(roi.width) && height == static_cast<std::uint32_t>(roi.height);
-        if (takeSubframe)
-        {
-            Debug.Write(wxString::Format("Alpaca Camera: subframe %dx%d, server returned %ux%u (%s)\n", roi.width, roi.height,
-                                         width, height, roiSized ? "ROI" : "full-frame"));
-        }
+        AlpacaFrame::Target target;
+        if (InitFrame(img, static_cast<int>(width), static_cast<int>(height), readout, &target))
+            return true;
 
         const unsigned char *ptr = reinterpret_cast<const unsigned char *>(payload.data() + dataStart);
         for (std::uint32_t x = 0; x < width; ++x)
@@ -1122,24 +1108,7 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
                     break;
                 }
 
-                if (takeSubframe)
-                {
-                    // ROI-sized data is indexed ROI-local, so shift to absolute
-                    // frame coordinates; full-frame data is already absolute and
-                    // we keep only the ROI pixels.
-                    int destX = roiSized ? roi.x + static_cast<int>(x) : static_cast<int>(x);
-                    int destY = roiSized ? roi.y + static_cast<int>(y) : static_cast<int>(y);
-                    if (destY >= roi.y && destY < roi.y + roi.height && destX >= roi.x && destX < roi.x + roi.width)
-                    {
-                        unsigned short *dataptr = img.ImageData + destY * img.Size.GetWidth() + destX;
-                        *dataptr = static_cast<unsigned short>(value);
-                    }
-                }
-                else
-                {
-                    unsigned short *dataptr = img.ImageData + y * img.Size.GetWidth() + x;
-                    *dataptr = static_cast<unsigned short>(value);
-                }
+                target.Put(static_cast<int>(x), static_cast<int>(y), value);
             }
         }
 
@@ -1263,127 +1232,31 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
         if (m_swapAxes)
             std::swap(imageWidth, imageHeight);
 
-        if (takeSubframe)
+        AlpacaFrame::Target target;
+        if (InitFrame(img, imageWidth, imageHeight, readout, &target))
+            return true;
+
+        // The JSON array is indexed [outer][inner]: for row-major servers (m_swapAxes == false) outer is sensor Y and
+        // inner is sensor X; for spec-compliant Value[x][y] servers (m_swapAxes == true) outer is sensor X and inner
+        // is sensor Y, as in the ImageBytes decoder.
+        int outerIdx = 0;
+        json_for_each(outerNode, valueArray)
         {
-            if (FrameSize == UNDEFINED_FRAME_SIZE)
+            int innerIdx = 0;
+            json_for_each(elem, outerNode)
             {
-                // should never happen since we arranged not to take a subframe
-                // unless full frame size is known
-                Debug.Write("internal error: taking subframe before full frame\n");
-                pFrame->Alert(_("Error reading image"));
-                return true;
+                int value = 0;
+                if (elem->type == JSON_INT)
+                    value = elem->int_value;
+                else if (elem->type == JSON_FLOAT)
+                    value = static_cast<int>(elem->float_value);
+                if (m_swapAxes)
+                    target.Put(outerIdx, innerIdx, value);
+                else
+                    target.Put(innerIdx, outerIdx, value);
+                ++innerIdx;
             }
-
-            if (img.Init(FrameSize))
-            {
-                pFrame->Alert(_("Memory allocation error"));
-                return true;
-            }
-
-            img.Clear();
-            img.Subframe = roi;
-
-            // Copy image data from JSON array - subframe case. The server may
-            // return either the ROI (StartX/StartY/NumX/NumY) or the full frame;
-            // detect which from the returned dimensions and map each pixel to its
-            // absolute position in the full-frame buffer.
-            //
-            // imageWidth/imageHeight are the sensor-oriented dimensions (already
-            // swapped above if m_swapAxes). The JSON array is indexed
-            // [outer][inner]: for row-major servers (m_swapAxes == false) outer
-            // is sensor Y and inner is sensor X; for spec-compliant Value[x][y]
-            // servers (m_swapAxes == true) outer is sensor X and inner is
-            // sensor Y. We resolve each element to sensor-relative (sx, sy) and
-            // write to the absolute frame position, matching the ImageBytes
-            // decoder's convention.
-            const bool roiSized = (imageWidth == roi.width && imageHeight == roi.height);
-            Debug.Write(wxString::Format("Alpaca Camera: subframe %dx%d, server returned %dx%d (%s)\n", roi.width, roi.height,
-                                         imageWidth, imageHeight, roiSized ? "ROI" : "full-frame"));
-            const int outerCount = m_swapAxes ? imageWidth : imageHeight;
-            const int innerCount = m_swapAxes ? imageHeight : imageWidth;
-            const json_value *outerNode = valueArray->first_child;
-            int outerIdx = 0;
-            while (outerNode && outerIdx < outerCount)
-            {
-                if (outerNode->type == JSON_ARRAY)
-                {
-                    const json_value *elem = outerNode->first_child;
-                    int innerIdx = 0;
-                    while (elem && innerIdx < innerCount)
-                    {
-                        int sx = m_swapAxes ? outerIdx : innerIdx;
-                        int sy = m_swapAxes ? innerIdx : outerIdx;
-                        int destX = roiSized ? roi.x + sx : sx;
-                        int destY = roiSized ? roi.y + sy : sy;
-                        if (destX >= roi.x && destX < roi.x + roi.width && destY >= roi.y && destY < roi.y + roi.height)
-                        {
-                            unsigned short *dataptr = img.ImageData + destY * img.Size.GetWidth() + destX;
-                            if (elem->type == JSON_INT)
-                            {
-                                *dataptr = static_cast<unsigned short>(elem->int_value);
-                            }
-                            else if (elem->type == JSON_FLOAT)
-                            {
-                                *dataptr = static_cast<unsigned short>(elem->float_value);
-                            }
-                        }
-                        elem = elem->next_sibling;
-                        innerIdx++;
-                    }
-                }
-                outerNode = outerNode->next_sibling;
-                outerIdx++;
-            }
-        }
-        else
-        {
-            FrameSize.Set(imageWidth, imageHeight);
-
-            if (img.Init(FrameSize))
-            {
-                pFrame->Alert(_("Memory allocation error"));
-                return true;
-            }
-
-            // Copy image data from JSON array. The array is indexed
-            // [outer][inner]: for row-major servers (m_swapAxes == false) outer
-            // is sensor Y and inner is sensor X; for spec-compliant Value[x][y]
-            // servers (m_swapAxes == true) outer is sensor X and inner is
-            // sensor Y. imageWidth/imageHeight are the sensor-oriented
-            // dimensions (already swapped above if m_swapAxes). We resolve each
-            // element to its absolute sensor (x, y) and write to
-            // img.ImageData + y * imageWidth + x, matching the ImageBytes
-            // decoder's convention.
-            const int outerCount = m_swapAxes ? imageWidth : imageHeight;
-            const int innerCount = m_swapAxes ? imageHeight : imageWidth;
-            const json_value *outerNode = valueArray->first_child;
-            int outerIdx = 0;
-            while (outerNode && outerIdx < outerCount)
-            {
-                if (outerNode->type == JSON_ARRAY)
-                {
-                    const json_value *elem = outerNode->first_child;
-                    int innerIdx = 0;
-                    while (elem && innerIdx < innerCount)
-                    {
-                        int x = m_swapAxes ? outerIdx : innerIdx;
-                        int y = m_swapAxes ? innerIdx : outerIdx;
-                        unsigned short *dataptr = img.ImageData + y * imageWidth + x;
-                        if (elem->type == JSON_INT)
-                        {
-                            *dataptr = static_cast<unsigned short>(elem->int_value);
-                        }
-                        else if (elem->type == JSON_FLOAT)
-                        {
-                            *dataptr = static_cast<unsigned short>(elem->float_value);
-                        }
-                        elem = elem->next_sibling;
-                        innerIdx++;
-                    }
-                }
-                outerNode = outerNode->next_sibling;
-                outerIdx++;
-            }
+            ++outerIdx;
         }
     }
 

@@ -41,6 +41,9 @@ the main lane, on the plain fake (--instance, --fake-port, --work-dir):
                  first letter of RADirection / DECDirection ("E", "W", "N", "S"), or "" with no pulse (#133)
   frame-drop     while guiding, the camera fails 1 frame, then 2 in a row, with Alpaca 1280: each one is a
                  StarLost and guiding goes on (#136)
+  subframes      while guiding with set_use_subframes true, the camera reads out only the star's region; clouds lose
+                 the star, the camera goes back to the full frame and guiding goes on, also when the camera fails a
+                 region setting on the way; then, looping, the star is deselected and find_star finds it (#347)
 
 the physics lane, on a fake with a 37 deg camera, RA moving cos(Dec) as far, 800 ms of Dec backlash, a drift and
 RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_ARGS; instance and fake port + 1,
@@ -231,6 +234,9 @@ class Fake:
 
     def telescope(self, prop):
         return self.request("GET", f"/api/v1/telescope/0/{prop}")["Value"]
+
+    def camera(self, prop):
+        return self.request("GET", f"/api/v1/camera/0/{prop}")["Value"]
 
     def slew(self, ra_hours, dec_deg):
         """Move the mount the way Ara does for a new target: straight to the Alpaca telescope, not via the guider."""
@@ -556,6 +562,69 @@ def scenario_frame_drops(cli, fake, args):
         expect(cli.call("get_app_state") == "Guiding", f"not guiding after {drops} dropped frames")
         results.append(f"{drops} drop(s): {len(lost_now)} StarLost, guiding")
     return "; ".join(results)
+
+
+SUBFRAME_CLOUD_FRAMES = 3
+
+
+def scenario_subframe_star_lost(cli, fake):
+    """#347: with subframes on, a lost star sends the camera back to the full frame, and the star is found again.
+    First while guiding, once with every region setting working and once with NumX failing on the way back, which
+    fails that one frame; then looping, with the star deselected and find_star (the case of the report)."""
+    full = [0, 0, *FAKE_SIZE]
+
+    def region():
+        return [fake.camera(prop) for prop in ("startx", "starty", "numx", "numy")]
+
+    def wait_region(small, what):
+        deadline = time.time() + 30
+        while (region()[2] < FAKE_SIZE[0] / 2) != small:
+            expect(time.time() < deadline, f"{what}: the camera's region is still {region()} after 30 s")
+            time.sleep(0.1)
+        return region()
+
+    def lose_and_recover(what, before=lambda: None):
+        """Clouds while guiding on a subframe: a StarLost each frame, then GuideSteps on a subframe again."""
+        wait_region(True, what)
+        start = cli.mark()
+        before()
+        fake.clouds(SUBFRAME_CLOUD_FRAMES, CLOUD_DIM)
+        lost = cli.wait_events(start, "StarLost", count=SUBFRAME_CLOUD_FRAMES, timeout=60,
+                               abort_on=GUIDE_FAILURES)
+        expect(region() == full, f"{what}: the camera's region with the star lost is {region()}, not {full}")
+        last_lost = cli.events_since(start).index(lost[-1]) + start + 1
+        cli.wait_events(last_lost, "GuideStep", count=3, timeout=30, abort_on=GUIDE_FAILURES)
+        lost_now = cli.events_since(start, ("StarLost",))
+        expect(len(lost_now) == SUBFRAME_CLOUD_FRAMES,
+               f"{what}: {len(lost_now)} StarLost for {SUBFRAME_CLOUD_FRAMES} clouded frames")
+        expect(cli.call("get_camera_frame_size") == list(FAKE_SIZE),
+               f"{what}: frame size {cli.call('get_camera_frame_size')}")
+        return lost_now, wait_region(True, what)
+
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the subframes")
+    cli.call("set_use_subframes", {"enabled": True})
+    try:
+        _, box = lose_and_recover("clouds")
+
+        # The next NumX is the one of the first full frame, on the second clouded frame: it fails, so the camera
+        # still has the small width. That frame is dropped, not taken as the full size, and the next one is full.
+        # (The subframe stays at the lock position while guiding, so no NumX is sent before the star is lost.)
+        lost, _ = lose_and_recover("clouds with NumX failing",
+                                   before=lambda: fake.inject("numx", 1280, 1, "e2e region failure"))
+        failed = ["e2e region failure" in e.get("Status", "") for e in lost]
+        expect(failed == [False, True, False], f"the StarLost with NumX failing once: {[strip(e) for e in lost]}")
+
+        cli.call("stop_capture")
+        cli.wait_state("Stopped", 30)
+        expect(cli.call("loop") == 0, "loop did not return 0")  # the star is still selected
+        wait_region(True, "looping")
+        cli.call("deselect_star")
+        wait_region(False, "star deselected")
+        pos = loop_and_find_star(cli)
+        expect(cli.call("get_camera_frame_size") == list(FAKE_SIZE), "the frame size changed")
+    finally:
+        cli.call("set_use_subframes", {"enabled": False})
+    return f"region {box} while guiding, {full} with the star lost; found again at {pos}"
 
 
 # #210: a single frame long enough to change the noise reduction while it is exposed (the camera sleeps all but the
@@ -2004,7 +2073,9 @@ def lane_steps(lane, step, cli, fake, args, ctx):
             if step("calibrate and guide (event order)", lambda: scenario_calibrate_and_guide(cli, args)):
                 step("guide history matches the GuideSteps (#133)", lambda: scenario_guide_history(cli))
                 if step("recalibrate on a new target", lambda: scenario_new_target(cli, fake, args)):
-                    step("frame drops while guiding (#136)", lambda: scenario_frame_drops(cli, fake, args))
+                    if step("frame drops while guiding (#136)", lambda: scenario_frame_drops(cli, fake, args)):
+                        step("a star lost with subframes on is found again (#347)",
+                             lambda: scenario_subframe_star_lost(cli, fake))
         return
     # physics: one calibration, then the guiding scenarios on it
     if step("connect the fake camera and mount", connect) and step(

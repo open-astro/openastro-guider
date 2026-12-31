@@ -419,6 +419,18 @@ set_property(TARGET test_alpaca_poll PROPERTY FOLDER "Unit tests")
 add_test(NAME test_alpaca_poll COMMAND test_alpaca_poll)
 
 ############################################################################
+# test_alpaca_frame  --  alpaca_frame.cpp: where the pixels of a picture an
+# Alpaca camera sent go in the frame (#347). std-only.
+############################################################################
+add_executable(test_alpaca_frame
+  ${PHD_TESTS_DIR}/camera/test_alpaca_frame.cpp
+  ${phd_src_dir}/alpaca_frame.cpp
+)
+target_link_libraries(test_alpaca_frame PRIVATE phd_test_common)
+set_property(TARGET test_alpaca_frame PROPERTY FOLDER "Unit tests")
+add_test(NAME test_alpaca_frame COMMAND test_alpaca_frame)
+
+############################################################################
 # test_exposure_abort  --  exposure_abort.cpp: how a running exposure ends
 # on a stop, a shutdown and cancel_dark_build (openastro-ara#2321). std-only.
 ############################################################################
