@@ -38,14 +38,15 @@ TEST(AlpacaFrame, EstimatedFullSizeAllowsTheCamerasRounding)
 
 TEST(AlpacaFrame, TheCamerasOwnFullSizeIsTakenWhenItCanBeOne)
 {
-    EXPECT_TRUE(IsOwnFullSize(648, 364, 648, 365)); // the driver rounds it down
-    EXPECT_TRUE(IsOwnFullSize(640, 480, 640, 480));
-    EXPECT_FALSE(IsOwnFullSize(31, 31, 640, 480)); // left at a subframe (#347)
-    EXPECT_FALSE(IsOwnFullSize(1280, 960, 640, 480)); // still in the pixels of bin 1
-    EXPECT_FALSE(IsOwnFullSize(320, 240, 426, 320)); // still in those of bin 4, now bin 3
-    EXPECT_FALSE(IsOwnFullSize(480, 270, 640, 360));
-    EXPECT_FALSE(IsOwnFullSize(640, 960, 640, 480));
-    EXPECT_FALSE(IsOwnFullSize(0, 0, 0, 0));
+    EXPECT_TRUE(IsOwnFullSize(648, 364, 648, 365, 2)); // the driver rounds it down
+    EXPECT_TRUE(IsOwnFullSize(640, 480, 640, 480, 2));
+    EXPECT_FALSE(IsOwnFullSize(31, 31, 640, 480, 2)); // left at a subframe (#347)
+    EXPECT_FALSE(IsOwnFullSize(1280, 960, 640, 480, 2)); // still in the pixels of bin 1
+    EXPECT_FALSE(IsOwnFullSize(320, 240, 426, 320, 3)); // still in those of bin 4, now bin 3
+    EXPECT_FALSE(IsOwnFullSize(480, 270, 640, 360, 3));
+    EXPECT_FALSE(IsOwnFullSize(640, 960, 640, 480, 2));
+    EXPECT_FALSE(IsOwnFullSize(0, 0, 0, 0, 2));
+    EXPECT_FALSE(IsOwnFullSize(1240, 930, 1280, 960, 1)); // another program's region: bin 1 rounds nothing
 }
 
 namespace

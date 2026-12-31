@@ -20,8 +20,9 @@ bool IsWholeFrame(int width, int height, int fullWidth, int fullHeight, bool ful
 
 // Whether a camera's own NumX and NumY, read before a region was set, are its full frame: some drivers round it down and
 // refuse a larger one. Not when they are a guiding subframe it was left at, or still in the pixels of another binning:
-// bin 4's are three quarters of bin 3's, so the limit is tighter than IsWholeFrame's.
-bool IsOwnFullSize(int numX, int numY, int estimatedWidth, int estimatedHeight);
+// bin 4's are three quarters of bin 3's, so the limit is tighter than IsWholeFrame's. At bin 1 there is nothing to round:
+// a smaller size is a region that another program left.
+bool IsOwnFullSize(int numX, int numY, int estimatedWidth, int estimatedHeight, int binning);
 
 // The frame a picture is written to: pixel (0, 0) of the picture is (originX, originY) of the frame, and only the
 // frame's pixels from (left, top) up to, not including, (right, bottom) are written.

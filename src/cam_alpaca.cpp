@@ -890,7 +890,7 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
         int numY = 0;
         if (m_client->GetInt(wxString::Format("camera/%ld/numx", m_deviceNumber), &numX) &&
             m_client->GetInt(wxString::Format("camera/%ld/numy", m_deviceNumber), &numY) &&
-            AlpacaFrame::IsOwnFullSize(numX, numY, estimate.x, estimate.y))
+            AlpacaFrame::IsOwnFullSize(numX, numY, estimate.x, estimate.y, HwBinning))
         {
             readout.fullSize.Set(numX, numY);
             readout.roi = roi = wxRect(readout.fullSize);
