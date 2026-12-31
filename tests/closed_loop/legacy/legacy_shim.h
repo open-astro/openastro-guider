@@ -24,17 +24,6 @@
 #include <string>
 #include <vector>
 
-// point.h's ShiftPoint names these; the calibration never uses ShiftPoint
-typedef long long wxLongLong_t;
-struct wxLongLong
-{
-    long long GetValue() const { return 0; }
-};
-inline wxLongLong wxGetUTCTimeMillis()
-{
-    return wxLongLong();
-}
-
 #include "point.h"
 
 // The test phd.h makes ERROR_INFO a bare string literal. The production one

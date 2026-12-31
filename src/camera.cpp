@@ -744,6 +744,15 @@ bool GuideCamera::Capture(GuideCamera *camera, usImage& img, const CaptureParams
         }
         BinPixels(binnedImage.ImageData, img.ImageData, img.Size.x, img.Size.y, swBinning);
         img.SwapImageData(binnedImage);
+        if (img.BeforeDark)
+        {
+            // the same pixels, so it is binned the same; without memory for it there is none
+            unsigned short *binned = new (std::nothrow) unsigned short[binnedImage.NPixels];
+            if (binned)
+                BinPixels(binned, img.BeforeDark, img.Size.x, img.Size.y, swBinning);
+            delete[] img.BeforeDark;
+            img.BeforeDark = binned;
+        }
         img.Size = binnedImage.Size;
         img.NPixels = binnedImage.NPixels;
         img.Binning *= swBinning;

@@ -796,7 +796,10 @@ seeing) also pins, with no API change:
   `ErrorCode` 2 with `Status` "Star lost - low SNR", or `ErrorCode` 3 with "Star lost - low mass"
   (not 7, "Star lost - mass changed", which a star found but too faint gives, and not a camera
   error, which has no `ErrorCode`); `get_app_state` `LostLock` (or `Guiding`) meanwhile, no
-  `GuidingStopped`, and a `GuideStep` on the first frame with the star again.
+  `GuidingStopped`, and a `GuideStep` on the first frame with the star again. Since #342 a star that comes back
+  brighter than the last frames, within 3 px of where it was last, is a `GuideStep` too and not `ErrorCode` 7
+  (single frames can still be 7, more than once while the sky clears slowly, when it is brighter than it has been since
+  it was selected or the exposure was last changed).
 
 ARA: no code change. It waits for `SettleDone` as the end of the request, which this pins.
 
@@ -838,7 +841,8 @@ startup, so each start gives its own sequence.
 
 - Same distribution as before: RA, and Dec unless the dither is RA only (the request's `raOnly`,
   `set_dither_settings` `RaOnly`, or Dec guide mode Off), each uniform over [−amount, +amount],
-  `amount` being the request's `amount` times `ScaleFactor`; an RA-only dither has `dy` 0.
+  `amount` being the request's `amount` times `ScaleFactor`; an RA-only dither has `dy` 0. Since #358 the sign is turned
+  when the dither would end too far from the start.
 - A client that expected a given offset from a fresh start, as nothing should, gets a different
   one each start.
 
@@ -1567,6 +1571,98 @@ pulse had just missed.
 
 ARA: no code change; it applies the compensation only when `recommendations.dec_backlash_ms` is there. It should not
 take a finished assistant run without a backlash value for an error.
+
+## 2026-12-31 — the camera reconnects during a PA session (#371, amends #104)
+
+No new method, field or event. The background connect retry no longer waits for a `set_pa_session` lease to end when the
+device is the camera: it tries between exposures, on its usual schedule, and sends `EquipmentReconnected{camera}` when the
+camera is back. Until then `capture_single_frame` is refused with "cannot capture single frame when camera is not
+connected". The mount and the rotator wait for the end of the lease as before, and `set_connected` is still refused. A
+camera the user disconnected is not retried.
+
+ARA: no code change needed. Since openastro-ara#2334 it ends the lease while it waits for a dropped guide camera and takes
+it again afterwards, because the guider did not look for the camera during one. That keeps working. An ARA without that
+change now gets its camera back during the lease too, but a drop while its first pictures are solved still ends the
+routine: it asks three times without a delay, and the first retry comes after 15 s.
+
+## 2026-12-31 — the last frame of a capture during a full pause (#370)
+
+No new method, field or event. During a pause with type `full` the frames of a loop or of guiding are dropped, as before,
+but no longer the last one of a capture:
+
+- A `capture_single_frame` that is exposing when the pause comes, or is requested during it, ends with
+  `SingleFrameComplete` and `LoopingExposuresStopped`.
+- A `stop_capture` whose last frame is still exposing when the pause comes ends with `LoopingExposuresStopped`.
+
+They sent neither. After the pause `get_app_state` stayed what it was (`Looping`, `Calibrating` or `Guiding`), every later
+`capture_single_frame` was refused, and `loop` returned 0 without starting anything, until the daemon was restarted.
+
+A last frame that fails or is cut short during a pause of either type no longer ends the pause: no `Resumed` is sent, and
+`get_paused` stays true until `set_paused` false or another `stop_capture`. That is a single exposure, or the frame that
+was exposing at a `stop_capture` right before the pause. A good last frame never ended it.
+
+ARA: no code change needed.
+
+## 2026-12-31 — a camera reconnect whose first frame fails as the capture ends (#340, amends #243)
+
+No new method, field or event. A `capture_single_frame` whose frame after a camera auto-reconnect failed sent
+`EquipmentReconnected{camera}`, as if a stop had cut it short, although no frame had come.
+
+- When the frame after the reconnect fails and the capture ends with it (a `capture_single_frame`, or a `loop` or
+  `guide` with a `stop_capture` pending), `EquipmentReconnectFailed{camera}` goes out with the reason "the camera failed
+  its first frame after reconnecting: <the #97 failure text>". Unlike a capture that was to go on, the camera stays
+  connected (`get_connected` true) and the #104 retry does not start, so the next capture can be requested at once, also
+  during a PA session. `EquipmentReconnected{camera}` follows with the next good frame, just before that frame's events.
+- That is for a frame that fails with the camera still there, such as Alpaca 1280. A frame that fails because the camera
+  is gone again (NotConnected, a refused connection, a capture timeout) disconnects it as in #243, with the reason
+  without the failure text, and the #104 retry connects it.
+- A frame that comes or fails while guiding is paused with `full` counts too: `EquipmentReconnected` is sent during the
+  pause, or no longer sent when the next frame is cut short by a stop.
+- If the client disconnects the camera instead, and connecting it again fails, the #104 retry sends that
+  `EquipmentReconnected` when it connects the camera. It is sent once either way, and not at all when another camera is
+  selected.
+- A frame cut short by `stop_capture` still confirms the reconnect (`EquipmentReconnected`), unless a frame dropped by
+  the #116 / #136 retry failed since the reconnect: then no frame came, and it is `EquipmentReconnectFailed` as above,
+  with that frame's failure.
+- Not changed: a loop or guide nobody stopped still ends with the camera disconnected and the #104 retry; the order of
+  `SingleFrameComplete` and `LoopingExposuresStopped` after the camera's event.
+
+ARA: no code change needed. Its camera fault is no longer closed by a frame that failed.
+
+## 2026-12-31 — imaging gear that is not connected (#341)
+
+No new method, field or event. The imaging-gear reader no longer reads a device every 2 s that answers NotConnected
+(Alpaca 1031); it asks its `Connected` after 2, 4, 8 and 16 s and then every 30 s, and reads the device again once that
+is true. It still only reads.
+
+- `get_imaging_gear`: a filter wheel, rotator or focuser that is not connected keeps its last values, as before. An
+  imaging camera keeps its settings, with `cooler_on` and `sensor_temp_c` `null`. A telescope has no focal length or
+  aperture meanwhile, so `pixel_scale_arcsec` and `guide_train` are `null` too. Up to 30 s can pass before a device
+  that is connected again shows its new values.
+- The guide log writes an exposure that starts while the filter wheel is not connected with `Filter = unknown`.
+- When the imaging camera is not connected any more, the guide log ends its exposure with `Duration = unknown`. After it
+  is connected again, a start can be logged up to 30 s late, and an exposure that ends within that time is missed.
+
+ARA: no code change needed.
+
+## 2026-12-31 — a dither near the frame's edge (#358)
+
+No new method, field or event. A `dither` that would take the lock position closer to the frame's edge than the search
+region allows is made mirrored in RA, Dec or both; when none of these fits, the one that ends farthest from the edges is
+made. `GuidingDithered` `dx`/`dy`, and the guide log's `DITHER by`, are now the dither that was made; they were the one
+asked for, so their sign could be wrong. The guide log's `SET LOCK POSITION, new lock pos` for a move while guiding is now
+the new position; it was the one before.
+
+Random dithers no longer add up without a limit. One that would end more than 3 x its amount (`amount` x `ScaleFactor`)
+from the start on RA or Dec is made with the opposite sign on that axis. The start is where the lock position was last set:
+at a guiding start (not with a sticky lock position, nor when `guide` calibrates first with the star of an earlier run: the
+lock position is kept then), a star selection or `set_lock_position`. Pausing, a lost star that comes back and lock shift
+do not change it. After dithers of a larger amount the next ones lead back. With the lock position within a few px of the
+search region's distance from the frame's edge, a dither that was turned back can be mirrored outward again: about 5 x the
+amount for several dithers, rarely up to 8. The size of a single dither and Spiral mode are not changed.
+
+ARA: no code change needed. The target stays within about 3 dither amounts during a guiding run, so a recentre after
+drift comes less often.
 
 ## 2026-12-31 — Guiding Assistant figures (#344, #345, #352, #354)
 

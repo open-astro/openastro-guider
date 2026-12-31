@@ -765,8 +765,7 @@ static double GetRAGuideRate(const Mount *mount)
 
 void GuideAlgorithmGaussianProcess::GuidingDithered(double amt)
 {
-    // just hand it on to the guide algorithm, and pass the RA rate
-    GPG->GuidingDithered(amt, GetRAGuideRate(m_pMount));
+    GPG->GuidingDithered(GearTimeOfLockMove(amt, GetRAGuideRate(m_pMount)), 1.0);
 }
 
 void GuideAlgorithmGaussianProcess::GuidingDitherSettleDone(bool success)

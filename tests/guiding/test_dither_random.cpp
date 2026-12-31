@@ -10,11 +10,14 @@
 #include <gtest/gtest.h>
 
 #include "dither_random.h"
+#include "guider_state_machine.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -161,4 +164,133 @@ TEST(DitherRandom, ZeroAmountGivesNoOffset)
     auto d = Next(gen, 0.0);
     EXPECT_EQ(d.first, 0.0);
     EXPECT_EQ(d.second, 0.0);
+}
+
+// --- DitherOffset (#358): the sum of the dithers stays near the start ---
+
+namespace
+{
+struct Walk
+{
+    double rms = 0; // of the RA offset after 100 dithers, in amounts
+    double largest = 0; // of any offset on either axis
+};
+
+// 1000 times 100 dithers, as MyFrame::Dither and Guider::MoveLockPosition make them
+Walk RandomWalk(bool keepNear, bool raOnly)
+{
+    DitherRandom gen(358);
+    Walk w;
+    constexpr int RUNS = 1000;
+    for (int run = 0; run < RUNS; run++)
+    {
+        DitherOffset offset;
+        double ra = 0, dec = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            auto [dRa, dDec] = Next(gen, AMOUNT, raOnly);
+            if (keepNear)
+                offset.KeepNear(AMOUNT, &dRa, &dDec);
+            offset.Add(dRa, dDec);
+            ra += dRa / AMOUNT;
+            dec += dDec / AMOUNT;
+            w.largest = std::max({ w.largest, std::fabs(ra), std::fabs(dec) });
+        }
+        w.rms += ra * ra / RUNS;
+    }
+    w.rms = std::sqrt(w.rms);
+    return w;
+}
+
+std::pair<double, double> Kept(const DitherOffset& offset, double amount, double dRa, double dDec)
+{
+    offset.KeepNear(amount, &dRa, &dDec);
+    return { dRa, dDec };
+}
+} // namespace
+
+TEST(DitherOffset, RandomDithersStayNearTheStart)
+{
+    for (bool raOnly : { false, true })
+    {
+        Walk const free = RandomWalk(false, raOnly);
+        EXPECT_GT(free.rms, 5.0); // the wander: 5.8 amounts after 100 dithers
+        EXPECT_GT(free.largest, 15.0);
+        Walk const kept = RandomWalk(true, raOnly);
+        EXPECT_LT(kept.rms, 1.8);
+        EXPECT_LE(kept.largest, DitherOffset::MAX_AMOUNTS + 1e-9);
+    }
+}
+
+TEST(DitherOffset, OnlyADitherThatWouldEndOutsideIsTurned)
+{
+    DitherOffset offset;
+    offset.Add(8, -8); // the limit is 9 for an amount of 3
+    EXPECT_EQ(Kept(offset, 3, 1, -1), std::pair(1.0, -1.0));
+    EXPECT_EQ(Kept(offset, 3, 1.5, 2), std::pair(-1.5, 2.0));
+    EXPECT_EQ(Kept(offset, 3, -3, -1.5), std::pair(-3.0, 1.5));
+    EXPECT_EQ(Kept(offset, 3, 2, 0), std::pair(-2.0, 0.0)); // RA only: Dec stays 0
+    offset.Reset();
+    EXPECT_EQ(Kept(offset, 3, 3, -3), std::pair(3.0, -3.0));
+}
+
+TEST(DitherOffset, OutsideTheLimitEachDitherLeadsBack)
+{
+    // after dithers of a larger amount, or a mirrored one
+    DitherOffset offset;
+    offset.Add(20, -20);
+    EXPECT_EQ(Kept(offset, 3, 2, -2), std::pair(-2.0, 2.0));
+    EXPECT_EQ(Kept(offset, 3, -2, 2), std::pair(-2.0, 2.0));
+}
+
+// Near the frame's edge a dither is mirrored when it would come too close to it, also one that KeepNear turned
+TEST(DitherOffset, NearTheFramesEdge)
+{
+    using namespace guider_state_machine;
+    constexpr double W = 640, H = 480, REGION = 16;
+    auto valid = [](const Point& p) { return p.x >= REGION && p.x <= W - REGION && p.y >= REGION && p.y <= H - REGION; };
+    double largest = 0;
+    int outside = 0, dithers = 0;
+    DitherRandom gen(358);
+    for (double degrees : { 0.0, 20.0, 37.0, 60.0 })
+    {
+        double const a = degrees * std::acos(-1.0) / 180;
+        auto toCamera = [a](const Point& m, Point *c)
+        {
+            *c = { m.x * std::cos(a) - m.y * std::sin(a), m.x * std::sin(a) + m.y * std::cos(a) };
+            return false;
+        };
+        for (bool corner : { false, true })
+        {
+            for (double fromLimit : { 0.0, 1.0, 4.0 })
+            {
+                for (int run = 0; run < 100; run++)
+                {
+                    DitherOffset offset;
+                    Point lock { W - REGION - fromLimit, corner ? H - REGION - fromLimit : H / 2 };
+                    double ra = 0, dec = 0;
+                    for (int i = 0; i < 100; i++)
+                    {
+                        auto [dRa, dDec] = Next(gen);
+                        offset.KeepNear(AMOUNT, &dRa, &dDec);
+                        DitherChoice const c =
+                            ChooseDitherDelta(lock, { dRa, dDec }, W, H, toCamera, valid, [](const std::string&) {});
+                        ASSERT_TRUE(c.ok);
+                        lock = { lock.x + c.camera.x, lock.y + c.camera.y };
+                        offset.Add(c.mount.x, c.mount.y);
+                        ra += c.mount.x / AMOUNT;
+                        dec += c.mount.y / AMOUNT;
+                        double const far = std::max(std::fabs(ra), std::fabs(dec));
+                        largest = std::max(largest, far);
+                        outside += far > DitherOffset::MAX_AMOUNTS + 1e-9;
+                        ++dithers;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_LT(largest, 10.0);
+    EXPECT_LT(outside, 0.05 * dithers);
+    RecordProperty("largest", std::to_string(largest));
+    RecordProperty("outside", std::to_string(double(outside) / dithers));
 }

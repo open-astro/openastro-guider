@@ -56,6 +56,8 @@ the gear lane, on a fake that answers ImageBytes (no calibration but the camera-
   server change (#236)    set_alpaca_server to a second fake, nothing connected: the imaging-gear reader reads the
                           new server at once, with no other call to wake it, and get_imaging_gear never reports the
                           server it left (unavailable until the new one is read)
+  imaging gear away       a filter wheel and a focuser on a fake of their own answer 1031: one debug log line each, only
+  (#341)                  `connected` asked meanwhile, the last values kept, and read again once they are back
 
 the faults lane, on a fake that answers ImageBytes, with one calibration (a long calibration step, so it is quick):
 
@@ -262,6 +264,14 @@ def settle_events(cli, start, quiet_s=1.0, timeout=10.0):
             break
         time.sleep(0.1)
     return cli.events_since(start)
+
+
+def mark_after_config_events(cli):
+    """cli.mark() for a step that must show its own ConfigurationChange. The guider sends none while the one of an
+    earlier call is a moment old (EventServer::NotifyConfigurationChange), so without the wait the step's was
+    sometimes missing."""
+    settle_events(cli, cli.mark())
+    return cli.mark()
 
 
 def names_of(evs, skip=("LoopingExposures", "GuideStep", "Settling", "StarSelected", "GuidingAssistantProgress")):
@@ -601,7 +611,7 @@ def scenario_connect_side_effects(lane):
            "set_selected_rotator Simulator, then None, did not both return 0")
 
     # connect all: the camera's pixel size is not the profile's, so the #139 adjustment is made, once
-    start = cli.mark()
+    start = mark_after_config_events(cli)
     expect(cli.call("set_connected", {"connected": True}, timeout=60) == 0, "set_connected true did not return 0")
     evs = settle_events(cli, start)
     names = names_of(evs)
@@ -1009,7 +1019,7 @@ def scenario_binning_change(lane, args):
     cli.call("set_profile_setup", {"software_binning": 2})
     try:
         # a binning change is not a pixel size change: no #139 latch, no Alert, the calibration auto-loaded
-        start = cli.mark()
+        start = mark_after_config_events(cli)
         cli.call("set_connected", {"connected": True}, timeout=60)
         evs = settle_events(cli, start)
         expect(cli.call("get_camera_binning") == 2, f"camera binning {cli.call('get_camera_binning')}, expected 2")
@@ -2536,6 +2546,278 @@ def scenario_camera_stale_connected(lane):
             f"{t_rec - t_failed:.0f} s later")
 
 
+def single_frame(cli, exposure=300):
+    """One capture_single_frame to its SingleFrameComplete; the Equipment and end-of-capture events it gave."""
+    mark = cli.mark()
+    expect(cli.call("capture_single_frame", {"exposure": exposure}) == 0, "capture_single_frame did not return 0")
+    cli.wait_events(mark, "SingleFrameComplete", timeout=60)
+    return capture_events(settle_events(cli, mark))
+
+
+def capture_events(evs):
+    return [e["Event"] + (f"({e.get('Success')})" if e["Event"] == "SingleFrameComplete" else "") for e in evs
+            if e["Event"].startswith("Equipment") or
+            e["Event"] in ("SingleFrameComplete", "LoopingExposuresStopped", "GuidingStopped")]
+
+
+def reconnect_failures(cli, mark):
+    """The EquipmentReconnectFailed events since mark, each checked for its reason: the frame's own failure."""
+    failed = cli.events_since(mark, ("EquipmentReconnectFailed",))
+    want = "the camera failed its first frame after reconnecting: camera error: "
+    expect(all(e.get("device_type") == "camera" and e.get("reason", "").startswith(want) and
+               "see debug log" not in e["reason"] for e in failed), f"{[strip(e) for e in failed]}")
+    return failed
+
+
+def camera_connected(cli):
+    return cli.call("get_connected", {"device": "camera"})
+
+
+STOPPED = "LoopingExposuresStopped"
+GOOD_FRAME = ["SingleFrameComplete(True)", STOPPED]
+
+
+def scenario_reconnect_ends_with_capture(lane):
+    """#340: a camera reconnect whose first frame fails and ends the capture (a single exposure, or a loop with a stop
+    pending) is EquipmentReconnectFailed, not EquipmentReconnected; the camera stays connected, so the next frame is
+    taken at once, also in a PA session, and that good frame sends the EquipmentReconnected.
+    A stop that only cuts the frame short still confirms the reconnect (#243). One camera reconnect in each part, the
+    most the 60 s throttle allows."""
+    cli, fake = lane.cli, lane.fake
+    lane.wait_reconnect_window()
+
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+
+    # 1. single exposures in a PA session, as Ara takes them: the 3rd 1280 in a row reconnects, the 4th is the frame
+    # after it
+    expect(isinstance(cli.call("set_pa_session", {"active": True, "timeout_s": 600}), (dict, int)), "set_pa_session")
+    try:
+        mark = cli.mark()
+        fake.inject("imageready", 1280, 4, "e2e acquisition failed")
+        for i in range(2):
+            got = single_frame(cli)
+            expect(got == ["SingleFrameComplete(False)", STOPPED], f"failed frame {i + 1}: {got}")
+        got = single_frame(cli)
+        want = ["EquipmentDisconnected", "EquipmentReconnectFailed", "SingleFrameComplete(False)", STOPPED]
+        expect(got == want, f"a single exposure whose frame after the reconnect failed: {got}, expected {want}")
+        expect(len(reconnect_failures(cli, mark)) == 1, "not one EquipmentReconnectFailed")
+        expect(camera_connected(cli) is True, "the camera was disconnected")
+        got = single_frame(cli)
+        expect(got == ["EquipmentReconnected"] + GOOD_FRAME, f"the next good frame: {got}")
+        got = single_frame(cli)
+        expect(got == GOOD_FRAME, f"the frame after it: {got}")
+    finally:
+        cli.call("set_pa_session", {"active": False})
+
+    fake.request("PUT", "/fake/exposures", {"timed": "true"})
+    exposure = cli.call("get_exposure")
+    try:
+        # 2. a loop: the frame after the reconnect fails while stop_capture is pending
+        cli.call("set_exposure", {"exposure": 4000})
+        fake.inject("imageready", 1280, 3, "e2e acquisition failed")
+        for i in range(2):
+            mark = cli.mark()
+            cli.call("loop")
+            cli.wait_events(mark, STOPPED, timeout=30)
+        mark = cli.mark()
+        cli.call("loop")
+        cli.wait_events(mark, "EquipmentDisconnected", timeout=30)
+        at = fake_log_size(lane)
+        fake.request("PUT", "/fake/stall", {"device": "camera", "ms": 2000, "call": "imageready", "count": 1})
+        fake.inject("imageready", 1280, 1, "e2e acquisition failed")
+        wait_fake_stall(lane, at, "imageready", 2000, 30)
+        cli.call("stop_capture")
+        cli.wait_events(mark, STOPPED, timeout=30)
+        got = capture_events(settle_events(cli, mark))
+        want = ["EquipmentDisconnected", "EquipmentReconnectFailed", STOPPED]
+        expect(got == want, f"a loop stopped while its frame after the reconnect failed: {got}, expected {want}")
+        expect(len(reconnect_failures(cli, mark)) == 1, "not one EquipmentReconnectFailed")
+        expect(camera_connected(cli) is True, "the camera was disconnected")
+        got = single_frame(cli)
+        expect(got == ["EquipmentReconnected"] + GOOD_FRAME, f"the next good frame: {got}")
+
+        # 3. the frame after the reconnect is cut short by stop_capture: that confirms the reconnect
+        fake.inject("imageready", 1280, 3, "e2e acquisition failed")
+        for i in range(2):
+            single_frame(cli)
+        mark = cli.mark()
+        cli.call("capture_single_frame", {"exposure": 4000})
+        cli.wait_events(mark, "EquipmentDisconnected", timeout=30)
+        time.sleep(1.5)
+        cli.call("stop_capture")
+        cli.wait_events(mark, STOPPED, timeout=30)
+        got = capture_events(settle_events(cli, mark))
+        want = ["EquipmentDisconnected", "EquipmentReconnected", "SingleFrameComplete(False)", STOPPED]
+        expect(got == want, f"a frame cut short by stop_capture: {got}, expected {want}")
+        expect(camera_connected(cli) is True, "the camera was disconnected")
+    finally:
+        fake.request("PUT", "/fake/exposures", {"timed": "false"})
+        cli.call("set_exposure", {"exposure": exposure})
+    return ("a single exposure in a PA session and a stopped loop: EquipmentReconnectFailed, the camera connected, "
+            "EquipmentReconnected with the next good frame; a frame cut short by a stop: EquipmentReconnected")
+
+
+def scenario_reconnect_owed_once(lane):
+    """#340: guiding drops the failed frame after a camera reconnect (#136) and is then stopped during the next one:
+    EquipmentReconnectFailed, as no frame came. The EquipmentReconnected that is owed then comes once, from the #104
+    retry when the camera was disconnected and did not connect again at once, and not a second time with a frame."""
+    cli, fake = lane.cli, lane.fake
+    lane.wait_reconnect_window()
+    guide_if_stopped(cli)  # the scenario before it ends stopped
+    exposure = cli.call("get_exposure")
+    fake.request("PUT", "/fake/exposures", {"timed": "true"})
+    try:
+        cli.call("set_exposure", {"exposure": 2500})
+        cli.wait_events(cli.mark(), "GuideStep", count=2, timeout=60)
+        mark = cli.mark()
+        fake.inject("imageready", 1280, 4, "e2e acquisition failed")
+        cli.wait_events(mark, "EquipmentDisconnected", timeout=60)
+        cli.wait_events(mark, "StarLost", count=3, timeout=60)  # the third is the frame after the reconnect
+        time.sleep(1)
+        cli.call("stop_capture")
+        cli.wait_events(mark, STOPPED, timeout=30)
+        got = capture_events(settle_events(cli, mark))
+        want = ["EquipmentDisconnected", "EquipmentReconnectFailed", "GuidingStopped", STOPPED]
+        expect(got == want, f"guiding stopped after its frame after the reconnect failed: {got}, expected {want}")
+        expect(len(reconnect_failures(cli, mark)) == 1, "not one EquipmentReconnectFailed")
+        expect(camera_connected(cli) is True, "the camera was disconnected")
+    finally:
+        fake.request("PUT", "/fake/exposures", {"timed": "false"})
+        cli.call("set_exposure", {"exposure": exposure})
+
+    mark = cli.mark()
+    cli.call("set_connected", {"connected": False, "device": "camera"}, timeout=60)
+    fake.request("PUT", "/fake/unplug", {"unplugged": "true"})
+    try:
+        got = cli.request("set_connected", {"connected": True, "device": "camera"}, timeout=60)
+        expect(got.get("error"), f"set_connected with the camera unplugged: {got}")
+    finally:
+        fake.request("PUT", "/fake/unplug", {"unplugged": "false"})
+    cli.wait_events(mark, "EquipmentReconnected", timeout=RETRY_FIRST_S + 45)
+    for i in range(2):
+        got = single_frame(cli)
+        expect(got == GOOD_FRAME, f"frame {i + 1} after the retry's EquipmentReconnected: {got}")
+    n = len(cli.events_since(mark, ("EquipmentReconnected",)))
+    expect(n == 1, f"{n} EquipmentReconnected for one recovery")
+    return ("guiding stopped after the frame after the reconnect was dropped: EquipmentReconnectFailed, the camera "
+            "connected; then one EquipmentReconnected, from the #104 retry")
+
+
+def scenario_reconnect_while_paused(lane):
+    """#340: the frame after a camera reconnect comes while the loop is paused with "full", which ignores frames. A good
+    one sends EquipmentReconnected at once. A failed one counts as failed: a stop during the next frame is
+    EquipmentReconnectFailed, not EquipmentReconnected."""
+    cli, fake = lane.cli, lane.fake
+    lane.wait_reconnect_window()
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+    exposure = cli.call("get_exposure")
+    fake.request("PUT", "/fake/exposures", {"timed": "true"})
+    got = {}
+    try:
+        cli.call("set_exposure", {"exposure": 2500})
+        for frame in ("good", "failed"):
+            mark = cli.mark()
+            cli.call("loop")
+            cli.wait_events(mark, "LoopingExposures", timeout=30)
+            fake.inject("imageready", 1031, 1, "e2e camera gone")
+            cli.wait_events(mark, "EquipmentDisconnected", timeout=30)
+            time.sleep(0.7)  # connected again, the next exposure runs
+            if frame == "failed":
+                fake.inject("imageready", 1280, 1, "e2e acquisition failed")
+            cli.call("set_paused", {"paused": True, "type": "full"})
+            time.sleep(4)
+            paused = capture_events(cli.events_since(mark))
+            cli.call("set_paused", {"paused": False})
+            time.sleep(1)
+            cli.call("stop_capture")
+            cli.wait_events(mark, STOPPED, timeout=30)
+            got[frame] = (paused, capture_events(settle_events(cli, mark)))
+    finally:
+        cli.call("set_paused", {"paused": False})
+        fake.request("PUT", "/fake/exposures", {"timed": "false"})
+        cli.call("set_exposure", {"exposure": exposure})
+    want = {"good": (["EquipmentDisconnected", "EquipmentReconnected"],
+                     ["EquipmentDisconnected", "EquipmentReconnected", STOPPED]),
+            "failed": (["EquipmentDisconnected"], ["EquipmentDisconnected", "EquipmentReconnectFailed", STOPPED])}
+    expect(got == want, f"(events in the pause, all events) by the frame after the reconnect: {got}, expected {want}")
+    frame = single_frame(cli)
+    expect(frame == ["EquipmentReconnected"] + GOOD_FRAME, f"the next good frame: {frame}")
+    return "a good frame in a full pause: EquipmentReconnected; a failed one, then a stop: EquipmentReconnectFailed"
+
+
+def scenario_single_frame_in_full_pause(lane):
+    """#370: a full pause drops the frames of a loop, but the last frame of a capture ends it: a single exposure, whether
+    the pause comes during it or before it, and the frame that was exposing at stop_capture. A failed single exposure
+    does not end the pause. The next capture is accepted."""
+    cli, fake = lane.cli, lane.fake
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+    fake.request("PUT", "/fake/exposures", {"timed": "true"})
+    try:
+        mark = cli.mark()
+        expect(cli.call("capture_single_frame", {"exposure": 1500}) == 0, "capture_single_frame did not return 0")
+        time.sleep(0.4)
+        cli.call("set_paused", {"paused": True, "type": "full"})
+        time.sleep(3)
+        got = capture_events(settle_events(cli, mark))
+        expect(got == GOOD_FRAME, f"a full pause during a single exposure: {got}, expected {GOOD_FRAME}")
+        got = single_frame(cli)
+        expect(got == GOOD_FRAME, f"a single exposure during a full pause: {got}, expected {GOOD_FRAME}")
+        fake.inject("imageready", 1280, 1, "e2e failed in a full pause")
+        mark = cli.mark()
+        got = single_frame(cli)
+        expect("SingleFrameComplete(False)" in got and not cli.events_since(mark, ("Resumed",)) and cli.call("get_paused"),
+               f"a failed single exposure during a full pause: {got}, paused {cli.call('get_paused')}")
+        cli.call("set_paused", {"paused": False})
+        # the pause comes while the frame that was exposing at stop_capture is not back yet
+        cli.call("set_exposure", {"exposure": 1500})
+        mark = cli.mark()
+        cli.call("loop")
+        cli.wait_events(mark, "LoopingExposures", timeout=20)
+        time.sleep(0.3)
+        mark = cli.mark()
+        cli.call("stop_capture")
+        cli.call("set_paused", {"paused": True, "type": "full"})
+        cli.wait_events(mark, "LoopingExposuresStopped", timeout=15)
+    finally:
+        cli.call("set_paused", {"paused": False})
+        cli.call("set_exposure", {"exposure": EXPOSURE_MS})
+        fake.request("PUT", "/fake/exposures", {"timed": "false"})
+    expect(cli.call("get_app_state") == "Stopped", f"{cli.call('get_app_state')} after the pause")
+    got = single_frame(cli)
+    expect(got == GOOD_FRAME, f"a single exposure after the pause: {got}, expected {GOOD_FRAME}")
+    return ("in a full pause a single exposure and a stopped loop end, a failed exposure keeps the pause, and the next "
+            "capture is accepted")
+
+
+def scenario_camera_back_in_pa_session(lane):
+    """#371: the camera drops out for real during a PA session. The background retry connects it during the session, and
+    the next capture_single_frame is good."""
+    cli, fake = lane.cli, lane.fake
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+    lane.wait_reconnect_window()
+    cli.call("set_pa_session", {"active": True, "timeout_s": 600})
+    mark = cli.mark()
+    try:
+        fake.request("PUT", "/fake/unplug", {"unplugged": "true"})
+        try:
+            got = single_frame(cli)
+            expect("SingleFrameComplete(False)" in got and camera_connected(cli) is False,
+                   f"a frame with the camera unplugged: {got}, connected {camera_connected(cli)}")
+        finally:
+            fake.request("PUT", "/fake/unplug", {"unplugged": "false"})
+        cli.wait_events(mark, "EquipmentReconnected", timeout=RETRY_FIRST_S + 45)
+        expect(cli.call("get_pa_session")["active"] is True, "the PA session ended")
+        got = single_frame(cli)
+        expect(got == GOOD_FRAME, f"the next frame in the session: {got}")
+    finally:
+        cli.call("set_pa_session", {"active": False})
+    return "unplugged and back during a PA session: EquipmentReconnected and a good frame before its end"
+
+
 def scenario_ga_exit_restore(lane):
     """shutdown while a GA run is measuring: the settings it turned off are on again after a restart."""
     cli = lane.cli
@@ -2632,11 +2914,77 @@ def scenario_imaging_gear_server_change(lane):
     return "; ".join(out)
 
 
+def scenario_imaging_gear_disconnected(lane):
+    """#341: a filter wheel and a focuser the server says are not connected are not read every 2 s (each read was an
+    error in the debug log, about 5000 an hour): one line each when they go and when they come back, only their
+    `connected` is asked meanwhile, and nothing is ever written to them."""
+    cli = lane.cli
+    fake = e2e.Fake(free_port(), lane.work, FAKE_ARGS + ("--imaging-gear",), log_name="fake_alpaca-341.log")
+    base = cli.call("get_profile")
+    name = f"e2e {lane.name} 341 {int(time.time())}"
+    cli.call("create_profile", {"name": name, "select": True})
+    devices = ("filterwheel", "focuser")
+
+    def wait_gear(what, want, timeout):
+        deadline = time.time() + timeout
+        while True:
+            g = cli.call("get_imaging_gear")
+            got = ((g.get("filter_wheel") or {}).get("filter"), (g.get("focuser") or {}).get("position"))
+            if got == want:
+                return
+            expect(time.time() < deadline, f"{what}: get_imaging_gear reads {got} after {timeout} s, expected {want}")
+            time.sleep(0.25)
+
+    def requests():
+        r = fake.request("GET", "/fake/requests?clear=1")
+        return {d: r.get("requests", r).get(d, {}) for d in devices}
+
+    try:
+        cli.call("set_alpaca_server", {"host": fake.host, "port": fake.port, "camera_device": 0, "telescope_device": 0})
+        wait_gear("connected", ("L", 12000), 15)
+
+        # gone: noticed by the next read, 2 s at most
+        lane.debug.mark()
+        fake.request("PUT", "/fake/gear", {"connected": "false"})
+        lane.debug.wait(r"Imaging gear: \w+/0 \(Fake [\w ]+\) is not connected", 10, lane.daemon, count=2)
+        requests()
+        time.sleep(7)
+        asked = requests()
+        text = lane.debug.text()
+        errors = [x for x in text.splitlines() if "ErrorNumber=1031" in x]
+        expect(not errors, f"{len(errors)} debug log lines for reads of a device that is not connected: {errors[:2]}")
+        gone = re.findall(r"Imaging gear: (\w+)/0 .* is not connected", text)
+        expect(sorted(gone) == sorted(devices), f"'is not connected' lines for {gone}")
+        for d in devices:
+            expect(set(asked[d]) == {"GET connected"} and asked[d]["GET connected"] <= 3,
+                   f"requests to the disconnected {d} in 7 s: {asked[d]}, expected GET connected, at most 3")
+        wait_gear("not connected, the last values", ("L", 12000), 1)
+
+        # back, at another filter and position: read again at the next question or full read, 30 s at most
+        lane.debug.mark()
+        fake.request("PUT", "/fake/gear", {"connected": "true", "position": 4, "focus": 12500})
+        t = time.time()
+        wait_gear("connected again", ("Ha", 12500), 40)
+        back = time.time() - t
+        lines = re.findall(r"Imaging gear: (\w+)/0 .* is connected again", lane.debug.text())
+        expect(sorted(lines) == sorted(devices), f"'is connected again' lines for {lines}")
+        puts = [k for d in devices for k in requests()[d] if k.startswith("PUT")]
+        expect(not puts, f"the guider wrote to the imaging gear: {puts}")
+    finally:
+        cli.call("set_profile", {"id": base["id"]})
+        cli.call("delete_profile", {"name": name})
+        fake.stop()
+    return (f"not connected for 7 s: {asked}, one debug log line each and no 1031 line; back at another filter and "
+            f"position, read again after {back:.0f} s")
+
+
 def run_gear(lane, args):
     lane.start_fake()
     lane.start_daemon()
     lane.step("set_alpaca_server moves the imaging-gear reader (#236)",
               lambda: scenario_imaging_gear_server_change(lane))
+    lane.step("imaging gear that is not connected is left alone (#341)",
+              lambda: scenario_imaging_gear_disconnected(lane))
     scale_ok = False
     if lane.step("connect side effects (set_connected, get_connected, #139 latch, refusals)",
                  lambda: scenario_connect_side_effects(lane)):
@@ -2717,6 +3065,15 @@ def run_faults(lane, args):
             ("camera reconnect throttle, then the #104 retry", lambda: scenario_reconnect_throttle(lane), False),
             ("camera read as connected while removed: no EquipmentReconnected without a frame",
              lambda: scenario_camera_stale_connected(lane), False),
+            ("a camera reconnect whose first frame fails as the capture ends (#340)",
+             lambda: scenario_reconnect_ends_with_capture(lane), False),
+            ("EquipmentReconnected is sent once for a camera reconnect (#340)",
+             lambda: scenario_reconnect_owed_once(lane), True),
+            ("a camera reconnect whose first frame comes in a full pause (#340)",
+             lambda: scenario_reconnect_while_paused(lane), False),
+            ("the last frame of a capture in a full pause (#370)", lambda: scenario_single_frame_in_full_pause(lane), False),
+            ("a camera that drops out in a PA session is reconnected during it (#371)",
+             lambda: scenario_camera_back_in_pa_session(lane), False),
             ("Guiding Assistant settings restored on exit", lambda: scenario_ga_exit_restore(lane), False)):
         if calibrated:
             lane.step_from_known_start(name, fn, guiding)

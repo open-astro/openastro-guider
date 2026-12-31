@@ -11,8 +11,8 @@
  *  the measured axis-orthogonality error (yAngleError) says only whether Dec is
  *  mirrored, and how far it is from 0 or pi is the error of the calibration, not
  *  an angle to correct for (#348). Everything here is a free function over plain numbers:
- *  no wxWidgets, no PHD_Point (point.h also declares ShiftPoint, which pulls in
- *  wxLongLong), no member state, no logging. Mount::Transform* read their
+ *  no wxWidgets, no PHD_Point (point.h also reads the profile and
+ *  the clock), no member state, no logging. Mount::Transform* read their
  *  members, call these, and keep the validity checks + Debug logging.
  *
  *  DecideDecComp and CompensatedRaRate are the Dec compensation of the RA rate

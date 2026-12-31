@@ -592,6 +592,18 @@ set_property(TARGET test_capture_cleanup PROPERTY FOLDER "Unit tests")
 add_test(NAME test_capture_cleanup COMMAND test_capture_cleanup)
 
 ############################################################################
+# test_camera_reconnect  --  camera_reconnect.h: whether a camera reconnect
+# made during a capture ends in EquipmentReconnected or
+# EquipmentReconnectFailed, by the frames after it (#243, #340). std-only.
+############################################################################
+add_executable(test_camera_reconnect
+  ${PHD_TESTS_DIR}/capture/test_camera_reconnect.cpp
+)
+target_link_libraries(test_camera_reconnect PRIVATE phd_test_common)
+set_property(TARGET test_camera_reconnect PROPERTY FOLDER "Unit tests")
+add_test(NAME test_camera_reconnect COMMAND test_camera_reconnect)
+
+############################################################################
 # test_capture_failure  --  capture_failure.cpp: the reason a failed capture
 # reports to clients (SingleFrameComplete / SettleDone / dark-build error /
 # Alert), built from the failed Alpaca call or the driver's alert (#97), and
@@ -697,11 +709,12 @@ add_test(NAME test_guide_distance_tracker COMMAND test_guide_distance_tracker)
 # test_dither_random  --  dither_random.cpp: the offsets of a random dither,
 # from a generator of its own seeded at startup so a daemon start does not
 # repeat the last start's dithers, with the old distribution and range
-# (#173). std-only.
+# (#173); and their sum, which stays near the start (#358). std-only.
 ############################################################################
 add_executable(test_dither_random
   ${PHD_TESTS_DIR}/guiding/test_dither_random.cpp
   ${phd_src_dir}/dither_random.cpp
+  ${phd_src_dir}/guider_state_machine.cpp
 )
 target_link_libraries(test_dither_random PRIVATE phd_test_common)
 set_property(TARGET test_dither_random PROPERTY FOLDER "Unit tests")
@@ -790,6 +803,18 @@ set_property(TARGET test_guide_algorithm_gp_params PROPERTY FOLDER "Unit tests")
 add_test(NAME test_guide_algorithm_gp_params COMMAND test_guide_algorithm_gp_params)
 
 ############################################################################
+# test_gp_long_session  --  the Predictive PEC guider (contrib GPGuider
+# target) over a nine hour session and after its gear time was offset by a
+# dither or a new target (#353), on a test clock. No wx coupling.
+############################################################################
+add_executable(test_gp_long_session
+  ${PHD_TESTS_DIR}/algorithms/test_gp_long_session.cpp
+)
+target_link_libraries(test_gp_long_session PRIVATE phd_test_common GPGuider)
+set_property(TARGET test_gp_long_session PROPERTY FOLDER "Unit tests")
+add_test(NAME test_gp_long_session COMMAND test_gp_long_session)
+
+############################################################################
 # test_edge_allowance  --  edge_allowance.cpp: how far beyond the search
 # region auto-select keeps a star from the frame edge, including a guide
 # with recalibrate: true on a calibrated mount (#140). std-only.
@@ -834,6 +859,42 @@ set_property(TARGET test_backlash_measure PROPERTY FOLDER "Unit tests")
 add_test(NAME test_backlash_measure COMMAND test_backlash_measure)
 
 ############################################################################
+# no_wall_clock_timers  --  no wait or duration in src is timed with
+# wxStopWatch, wxGetLocalTimeMillis or wxTimer: they follow the wall clock, and
+# a step of it froze guiding, dropped the camera or stopped the connect retry
+# (#369). monotonic_timers.h has RunTimer, steady_timer.h has SteadyTimer.
+# Lines that are a comment may name them. A missing source folder fails.
+############################################################################
+add_test(NAME no_wall_clock_timers COMMAND sh -c
+  "cd '${phd_src_dir}' && test -f worker_thread.cpp && ! grep -rnE '(^|[^[:alnum:]_])(wxStopWatch|wxGetLocalTimeMillis|wxTimer)([^[:alnum:]_]|$)' --include=*.cpp --include=*.h . | grep -vE '^[^:]*:[0-9]+: *(//|[*]|/[*])'")
+
+############################################################################
+# test_steady_timer  --  steady_timer.cpp: the timer behind the connect
+# retry's tick, the shutdown signal's poll and the ConfigurationChange
+# debounce (#369), with a queue in place of the main loop. std-only.
+############################################################################
+add_executable(test_steady_timer
+  ${PHD_TESTS_DIR}/guiding/test_steady_timer.cpp
+  ${phd_src_dir}/steady_timer.cpp
+)
+target_link_libraries(test_steady_timer PRIVATE phd_test_common)
+set_property(TARGET test_steady_timer PROPERTY FOLDER "Unit tests")
+add_test(NAME test_steady_timer COMMAND test_steady_timer)
+
+############################################################################
+# test_shift_point  --  ShiftPoint in point.h, the lock position that follows
+# a comet: the rate times the time since it was set, not moved by a step of
+# the wall clock (#358).
+############################################################################
+add_executable(test_shift_point
+  ${PHD_TESTS_DIR}/guiding/test_shift_point.cpp
+  ${phd_src_dir}/monotonic_timers.cpp
+)
+target_link_libraries(test_shift_point PRIVATE phd_test_common)
+set_property(TARGET test_shift_point PROPERTY FOLDER "Unit tests")
+add_test(NAME test_shift_point COMMAND test_shift_point)
+
+############################################################################
 # test_frame_reject  --  frame_reject.cpp (MassChecker and DistanceChecker,
 # the frame rejection GuiderMultiStar::UpdateCurrentPosition runs) and
 # multistar_refine.h (the multi-star refine step GuiderMultiStar::RefineOffset
@@ -851,8 +912,9 @@ add_executable(test_frame_reject
   ${phd_src_dir}/frame_reject.cpp
   ${phd_src_dir}/multistar_refine.cpp
   ${phd_src_dir}/guiding_stats.cpp
+  ${phd_src_dir}/star_find_core.cpp
 )
-target_include_directories(test_frame_reject PRIVATE ${PHD_TESTS_DIR}/guiding)
+target_include_directories(test_frame_reject PRIVATE ${PHD_TESTS_DIR} ${PHD_TESTS_DIR}/guiding)
 target_link_libraries(test_frame_reject PRIVATE phd_test_common)
 set_property(TARGET test_frame_reject PROPERTY FOLDER "Unit tests")
 add_test(NAME test_frame_reject COMMAND test_frame_reject)

@@ -51,7 +51,7 @@ TEST(PulseWait, CompletionTimesOutTwoSecondsAfterThePulse)
     EXPECT_FALSE(CompletionTimedOut(117, 117 + 1000 + 40));
 }
 
-// ScopeAlpaca::Guide times the pulse with wxStopWatch, which reads the wall clock (#142). RC51
+// ScopeAlpaca::Guide timed the pulse with wxStopWatch, which reads the wall clock, until #369 (#142). RC51
 // boots with a stale clock and then syncs it, so a step back during a pulse gives a negative
 // elapsed time: the sleep was the pulse plus the size of the step (an hour's step slept the
 // worker thread for an hour inside one guide pulse), and the completion wait never timed out.

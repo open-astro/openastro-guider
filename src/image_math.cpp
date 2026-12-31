@@ -728,6 +728,8 @@ bool Subtract(usImage& light, const usImage& dark)
         light.Pedestal = median_dark - median_light; // Needed for saturation detection in find-star
     }
 
+    light.KeepBeforeDark();
+
     unsigned short *pl0 = &light.Pixel(light_roi.x, light_roi.y);
     const unsigned short *pd0 = &dark.Pixel(dark_roi.x, dark_roi.y);
     const unsigned int height = light_roi.height;

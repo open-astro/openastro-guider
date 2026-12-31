@@ -108,6 +108,7 @@ MyFrame::MyFrame() : wxEvtHandler(), pGuideHistory(nullptr)
     // MyFrame members through pFrame, which were member calls on a null pointer.
     pFrame = this;
 
+    m_guidingElapsed.Start();
     m_frameCounter = 0;
     m_pPrimaryWorkerThread = nullptr;
     StartWorkerThread(m_pPrimaryWorkerThread);
@@ -533,9 +534,10 @@ void MyFrame::DoTryReconnect()
     // The camera the last reconnect brought back failed again before it delivered a frame: the server read it
     // as connected while it was not (AlpacaBridge does, for an ASI camera unbound from USB). That reconnect
     // failed, and reconnecting again at once would fail the same way, so the #104 retry takes over.
-    if (m_cameraReconnectUnconfirmed)
+    bool const unconfirmed = m_cameraReconnect.AwaitingFrame();
+    m_cameraReconnect.OnReconnecting();
+    if (unconfirmed)
     {
-        m_cameraReconnectUnconfirmed = false;
         const wxString reason(_("the camera failed its first frame after reconnecting"));
         Debug.Write("Camera Re-connect not confirmed: " + reason + "\n");
         EvtServer.NotifyEquipmentReconnectFailed("camera", m_cameraReconnectThrottle.Attempts(), reason);
@@ -595,7 +597,7 @@ void MyFrame::DoTryReconnect()
         if (exposurePending)
         {
             Debug.Write("Camera Re-connect: EquipmentReconnected waits for the next frame\n");
-            m_cameraReconnectUnconfirmed = true;
+            m_cameraReconnect.OnConnected();
         }
         else
             EvtServer.NotifyEquipmentReconnected("camera");
@@ -772,8 +774,9 @@ bool MyFrame::StopWorkerThread(WorkerThread *& pWorkerThread)
         {
             TIMEOUT_MS = 1000
         };
-        wxStopWatch swatch;
-        while (pWorkerThread->IsAlive() && swatch.Time() < TIMEOUT_MS)
+        monotonic_timers::RunTimer swatch;
+        swatch.Start();
+        while (pWorkerThread->IsAlive() && swatch.ElapsedMs() < TIMEOUT_MS)
             wxGetApp().Yield();
 
         if (pWorkerThread->IsAlive())
@@ -781,8 +784,9 @@ bool MyFrame::StopWorkerThread(WorkerThread *& pWorkerThread)
             while (pWorkerThread->IsAlive() && !pWorkerThread->IsKillable())
             {
                 Debug.Write(wxString::Format("Worker thread 0x%p is not killable, waiting...\n", pWorkerThread));
-                wxStopWatch swatch2;
-                while (pWorkerThread->IsAlive() && !pWorkerThread->IsKillable() && swatch2.Time() < TIMEOUT_MS)
+                monotonic_timers::RunTimer swatch2;
+                swatch2.Start();
+                while (pWorkerThread->IsAlive() && !pWorkerThread->IsKillable() && swatch2.ElapsedMs() < TIMEOUT_MS)
                     wxGetApp().Yield();
             }
             if (pWorkerThread->IsAlive())
@@ -826,6 +830,7 @@ void MyFrame::ScheduleExposure()
     assert(!m_exposurePending);
 
     m_exposurePending = true;
+    m_exposureStopRequested = false;
 
     // #97: this exposure must not report the reason an earlier one failed
     if (pCamera)
@@ -1032,6 +1037,7 @@ bool MyFrame::StopCapturing()
 
         if (m_exposurePending)
         {
+            m_exposureStopRequested = true;
             m_pPrimaryWorkerThread->RequestStop();
             finished = false;
         }
@@ -1217,15 +1223,23 @@ bool MyFrame::Dither(double amount, bool raOnly)
         {
             // DITHER_RANDOM; #173: its own generator, so a start does not repeat the last start's dithers
             m_ditherRandom.GetDither(amount, raOnly, &dRa, &dDec);
+            pGuider->GetDitherOffset().KeepNear(amount, &dRa, &dDec); // #358
         }
 
         Debug.Write(wxString::Format("dither: size=%.2f, dRA=%.2f dDec=%.2f\n", amount, dRa, dDec));
 
-        bool err = pGuider->MoveLockPosition(PHD_Point(dRa, dDec));
+        PHD_Point applied;
+        bool err = pGuider->MoveLockPosition(PHD_Point(dRa, dDec), &applied);
         if (err)
         {
             throw ERROR_INFO("move lock failed");
         }
+
+        // what is reported is the dither that was made, not the one asked for (#358)
+        if (applied.X != dRa || applied.Y != dDec)
+            Debug.Write(wxString::Format("dither: near the frame's edge, made dRA=%.2f dDec=%.2f\n", applied.X, applied.Y));
+        dRa = applied.X;
+        dDec = applied.Y;
 
         StatusMsg(wxString::Format(_("Dither by %.2f,%.2f"), dRa, dDec));
         GuideLog.NotifyGuidingDithered(pGuider, dRa, dDec);

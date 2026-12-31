@@ -47,7 +47,7 @@ the main lane, on the plain fake (--instance, --fake-port, --work-dir):
 
 the physics lane, on a fake with a 37 deg camera, RA moving cos(Dec) as far, 800 ms of Dec backlash, a drift and
 RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_ARGS; instance and fake port + 1,
-<work-dir>/physics), one calibration for all:
+<work-dir>/physics), one calibration for all of them:
 
   truth          slew to Dec 60, guide with recalibrate true: get_calibration_data's xAngle/yAngle within 2 deg of
                  the fake's /fake/truth and xRate/yRate within 5 %
@@ -55,9 +55,15 @@ RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_AR
                  by the dither mapped through the true camera angles (as a vector), the GuideSteps starting the
                  lock's move away from the new lock and corrected to within the settle pixels, and the true star
                  following the lock
+  edge dithers   six 5 px dithers with the lock in the frame's corner (#358): GuidingDithered and the guide log give the
+                 dither as made, mirrored or not
+  many dithers   60 random 3 px dithers in a row (#358): their sum, and with it the lock, stays within 9 px of the start
+                 on both axes
   clouds         /fake/clouds hides the stars for 5 frames: 5 StarLost, each "Star lost - low SNR" or "Star lost -
                  low mass" (no star found), LostLock or Guiding meanwhile, guiding not stopped, and GuideSteps
                  again from the first clear frame
+  thin-cloud     /fake/clouds dims the star to a sixth for 70 frames, hides it for 5, then clears (#342): no StarLost
+                 "mass changed" after it; a brighter star that appears 10 px away is rejected with that
   one-way-dec    Dec guide mode South (the one correcting the fake's drift), the star moved 3 px the way only North
                  pulses correct, guide without recalibration: Status 0 with North pulses against the mode, and no
                  North pulse after a South one
@@ -80,6 +86,7 @@ fake's log, the smoke output, every event received) is left in --work-dir (each 
     python3 scripts/e2e_guide_scenarios.py --child-lanes gear ...   # the main lane and the gear lane
 """
 import argparse
+import glob
 import hashlib
 import json
 import math
@@ -406,6 +413,15 @@ CLOUD_DIM = 1e6
 # pixel at all is over the threshold (low mass). Not "mass changed" (7), which needs a star found, and not a
 # camera error, which has no ErrorCode.
 NO_STAR_ERRORS = {2: "Star lost - low SNR", 3: "Star lost - low mass"}
+MASS_CHANGED = 7
+# dithers with the lock in the frame's corner (#358): a random one leaves the frame there three times in four
+MANY_DITHERS = 60  # without the limit their sum passes it in about 98 of 100 runs
+DITHER_LIMIT = 3  # times the amount, DitherOffset::MAX_AMOUNTS
+EDGE_DITHERS = 6
+# thin cloud (#342): the star stays visible, for over half of the mass check's 45 s window
+THIN_CLOUD_FRAMES = 70
+THIN_CLOUD_DIM = 6
+NEIGHBOUR_FLUX = 120000
 # the abort list of a guide request that must succeed
 GUIDE_FAILURES = ("CalibrationFailed", "GuidingStopped", "LoopingExposuresStopped", "EquipmentDisconnected")
 
@@ -1883,6 +1899,100 @@ def scenario_dither_and_settle(cli, fake, args):
             f"SettleDone in {done.get('TotalFrames')} frames; true star {off:.2f} px from the lock's move")
 
 
+def scenario_dither_at_the_edge(cli, work):
+    """#358: near the frame's edge a dither that would leave the frame is made mirrored. GuidingDithered and the guide
+    log must give the dither that was made, not the one that was asked for: the lock moves by it, mapped through the
+    calibration's angles. The guide output is off, so the star stays while the lock is put in the corner; fast recenter
+    is off, or the last dither's recenter would move the mount after the lock is back."""
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the dithers")
+    cal = cli.call("get_calibration_data", {"which": "Mount"})
+    xa, ya = math.radians(cal["xAngle"]), math.radians(cal["yAngle"])
+    side = 1 if math.sin(ya - xa) > 0 else -1  # as MountToCamera: Dec square to RA, on yAngle's side
+    lock = cli.call("get_lock_position")
+    w, h = cli.call("get_camera_frame_size")
+    corner = [w - cli.call("get_search_region") - 3, h - cli.call("get_search_region") - 3]  # 1 px inside both limits
+    logs = glob.glob(os.path.join(work, "**", "PHD2_GuideLog_*.txt"), recursive=True)
+    expect(logs, "no guide log")
+    at = {f: os.path.getsize(f) for f in logs}
+    off = []
+    recenter = cli.call("get_guider_options")["FastRecenter"]
+    cli.call("set_guider_options", {"FastRecenter": False})
+    cli.call("set_guide_output_enabled", {"enabled": False})
+    try:
+        for i in range(EDGE_DITHERS):
+            cli.call("set_lock_position", {"x": corner[0], "y": corner[1], "exact": True})
+            start = cli.mark()
+            expect(cli.call("dither", {"amount": 5, "raOnly": False,
+                                       "settle": {"pixels": 2000, "time": 0, "timeout": 20}}) == 0, "dither failed")
+            d = cli.wait_events(start, "GuidingDithered", timeout=10, abort_on=GUIDE_FAILURES)[0]
+            cli.wait_events(start, "SettleDone", timeout=30, abort_on=GUIDE_FAILURES)
+            now = cli.call("get_lock_position")
+            want = (d["dx"] * math.cos(xa) - side * d["dy"] * math.sin(xa),
+                    d["dx"] * math.sin(xa) + side * d["dy"] * math.cos(xa))
+            miss = math.hypot(now[0] - corner[0] - want[0], now[1] - corner[1] - want[1])
+            if miss > 0.1:
+                off.append(f"reported RA {d['dx']:+.2f} Dec {d['dy']:+.2f}, {miss:.2f} px from the lock's move")
+    finally:
+        cli.call("set_lock_position", {"x": lock[0], "y": lock[1], "exact": True})
+        cli.call("set_guide_output_enabled", {"enabled": True})
+        cli.call("set_guider_options", {"FastRecenter": recenter})
+    expect(not off, f"{len(off)} of {EDGE_DITHERS} dithers in the frame's corner are not reported as made: {off[0] if off else ''}")
+
+    # in the guide log a dither's SET LOCK POSITION line has the position of its DITHER line
+    text = ""
+    for f, size in at.items():
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            fh.seek(size)
+            text += fh.read()
+    pairs = re.findall(r"SET LOCK POSITION, new lock pos = ([\d., ]+)\nINFO: DITHER by .*, new lock pos = ([\d., ]+)\n", text)
+    expect(len(pairs) == EDGE_DITHERS, f"{len(pairs)} SET LOCK POSITION / DITHER line pairs for {EDGE_DITHERS} dithers")
+    wrong = [p for p in pairs if p[0] != p[1]]
+    expect(not wrong, f"{len(wrong)} SET LOCK POSITION lines without the new position, the first {wrong[0] if wrong else ''}")
+    after = cli.mark()
+    cli.wait_events(after, "GuideStep", count=5, timeout=60, abort_on=GUIDE_FAILURES)
+    return f"{EDGE_DITHERS} dithers of 5 px in the frame's corner reported as made, and so in the guide log"
+
+
+def scenario_many_dithers(cli):
+    """#358: random dithers start from the last one, but each that would end over DITHER_LIMIT times its amount from the
+    start on an axis is turned around, so they do not wander off. set_lock_position makes a new start. The guide output
+    and fast recenter are off, as in scenario_dither_at_the_edge."""
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the dithers")
+    amount = 3
+    limit = DITHER_LIMIT * amount * cli.call("get_dither_settings")["ScaleFactor"]
+    cal = cli.call("get_calibration_data", {"which": "Mount"})
+    xa, ya = math.radians(cal["xAngle"]), math.radians(cal["yAngle"])
+    side = 1 if math.sin(ya - xa) > 0 else -1
+    lock = cli.call("get_lock_position")
+    recenter = cli.call("get_guider_options")["FastRecenter"]
+    cli.call("set_guider_options", {"FastRecenter": False})
+    cli.call("set_guide_output_enabled", {"enabled": False})
+    ra = dec = far = 0.0
+    try:
+        cli.call("set_lock_position", {"x": lock[0], "y": lock[1], "exact": True})
+        for i in range(MANY_DITHERS):
+            start = cli.mark()
+            expect(cli.call("dither", {"amount": amount, "raOnly": False,
+                                       "settle": {"pixels": 2000, "time": 0, "timeout": 20}}) == 0, "dither failed")
+            d = cli.wait_events(start, "GuidingDithered", timeout=10, abort_on=GUIDE_FAILURES)[0]
+            cli.wait_events(start, "SettleDone", timeout=30, abort_on=GUIDE_FAILURES)
+            ra, dec = ra + d["dx"], dec + d["dy"]
+            far = max(far, abs(ra), abs(dec))
+        now = cli.call("get_lock_position")
+    finally:
+        cli.call("set_lock_position", {"x": lock[0], "y": lock[1], "exact": True})
+        cli.call("set_guide_output_enabled", {"enabled": True})
+        cli.call("set_guider_options", {"FastRecenter": recenter})
+    expect(far <= limit + 0.1, f"{MANY_DITHERS} dithers of {amount} px went {far:.2f} px from the start on an axis, "
+                               f"limit {limit:.0f}")
+    want = (ra * math.cos(xa) - side * dec * math.sin(xa), ra * math.sin(xa) + side * dec * math.cos(xa))
+    miss = math.hypot(now[0] - lock[0] - want[0], now[1] - lock[1] - want[1])
+    expect(miss < 0.5, f"the lock is {miss:.2f} px from the sum of the dithers")
+    after = cli.mark()
+    cli.wait_events(after, "GuideStep", count=5, timeout=60, abort_on=GUIDE_FAILURES)
+    return f"{MANY_DITHERS} dithers of {amount} px, at most {far:.1f} px from the start on an axis (limit {limit:.0f})"
+
+
 def scenario_clouds(cli, fake, args):
     """Clouds while guiding: CLOUD_FRAMES frames with no star (CLOUD_DIM) are one StarLost each, each one the
     guider finding no star (NO_STAR_ERRORS), guiding is not stopped (get_app_state reads LostLock or Guiding
@@ -1918,6 +2028,52 @@ def scenario_clouds(cli, fake, args):
     statuses = ", ".join(f"{e.get('Frame')} {e.get('Status')!r}" for e in lost_now)
     return (f"{len(lost_now)} StarLost ({statuses}), states seen {sorted(states)}; GuideSteps again from frame "
             f"{resumed[0].get('Frame')}")
+
+
+def scenario_cloud_clears(cli, fake, args):
+    """#342: thin cloud for long enough that the mass check's median is the dimmed star's, a few frames with no star,
+    then a clear sky: the star is back at six times the brightness, and is guided on at once. It was reported lost
+    ("mass changed", ErrorCode 7) for about 20 s. A brighter star that comes into the search region is still not taken
+    for the guide star."""
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the thin cloud")
+
+    def clouds_left():
+        return fake.request("GET", "/fake/state")["clouds"]["frames"]
+
+    def wait_clouds():
+        deadline = time.time() + 120
+        while clouds_left() > 0:
+            expect(time.time() < deadline, "the clouds are not over after 120 s")
+            time.sleep(0.05)
+
+    fake.clouds(THIN_CLOUD_FRAMES, THIN_CLOUD_DIM)
+    wait_clouds()
+    fake.clouds(CLOUD_FRAMES, CLOUD_DIM)
+    wait_clouds()
+    clear = cli.mark()
+    steps = cli.wait_events(clear, "GuideStep", count=20, timeout=60, abort_on=GUIDE_FAILURES)
+    lost = cli.events_since(clear, ("StarLost",))
+    changed = [e for e in lost if e.get("ErrorCode") == MASS_CHANGED]
+    expect(not changed, f"{len(changed)} 'mass changed' StarLost after the cloud cleared, the first "
+                        f"{strip(changed[0]) if changed else ''}")
+    gone = [e for e in lost if e.get("ErrorCode") in NO_STAR_ERRORS]
+    expect(len(gone) <= 1, f"{len(gone)} frames without a star after the cloud cleared, expected at most the last clouded one")
+
+    # a brighter star, not moving with the field, inside the search region
+    lock = cli.call("get_lock_position")
+    start = cli.mark()
+    fake.request("PUT", "/fake/decoy", {"x": lock[0] + 10, "y": lock[1] + 1, "flux": NEIGHBOUR_FLUX})
+    try:
+        rejected = cli.wait_events(start, "StarLost", count=3, timeout=30, abort_on=GUIDE_FAILURES)
+    finally:
+        fake.request("PUT", "/fake/decoy", {"clear": "true"})
+    expect(all(e.get("ErrorCode") == MASS_CHANGED for e in rejected), f"a brighter neighbour: {[strip(e) for e in rejected]}")
+    far = [e for e in cli.events_since(start, ("GuideStep",)) if math.hypot(e["dx"], e["dy"]) > 3]
+    expect(not far, f"guided on the neighbour: {strip(far[0]) if far else ''}")
+    after = cli.mark()
+    cli.wait_events(after, "GuideStep", count=5, timeout=60, abort_on=GUIDE_FAILURES)
+    return (f"{len(steps)} GuideSteps after the cloud, {len(lost)} StarLost, none 'mass changed'; a brighter neighbour "
+            f"at 10 px rejected in {len(rejected)} frames, then guiding again")
 
 
 def scenario_one_way_dec_start(cli, fake, args):
@@ -2083,7 +2239,11 @@ def lane_steps(lane, step, cli, fake, args, ctx):
             f"calibration truth (camera {PHYSICS_CAMERA_ANGLE_DEG:g} deg, Dec {PHYSICS_DEC:g}, backlash)",
             lambda: scenario_calibration_truth(cli, fake, args)):
         step(f"dither {DITHER_AMOUNT} px and settle", lambda: scenario_dither_and_settle(cli, fake, args))
+        step("dithers in the corner of the frame are reported as made (#358)",
+             lambda: scenario_dither_at_the_edge(cli, ctx["work"]))
+        step("many random dithers stay near the start (#358)", lambda: scenario_many_dithers(cli))
         step(f"clouds for {CLOUD_FRAMES} frames while guiding", lambda: scenario_clouds(cli, fake, args))
+        step("thin cloud clears while guiding (#342)", lambda: scenario_cloud_clears(cli, fake, args))
         step("a one-direction Dec start on the wrong side settles",
              lambda: scenario_one_way_dec_start(cli, fake, args))
         step("the Guiding Assistant measures the Dec backlash (#350)",

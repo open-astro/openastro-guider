@@ -367,7 +367,8 @@ TEST(ConnectRetry, RetryBlockerGates)
         EXPECT_EQ(RetryBlocker(d, g), "dark-frame capture in progress");
         g = Gates();
         g.paSession = true;
-        EXPECT_EQ(RetryBlocker(d, g), "polar-alignment session in progress");
+        // the alignment needs the camera (#371)
+        EXPECT_EQ(RetryBlocker(d, g), d == GearDevice::Camera ? "" : "polar-alignment session in progress");
         g = Gates();
         g.guidingAssistant = true;
         EXPECT_EQ(RetryBlocker(d, g), "Guiding Assistant is running");
@@ -394,6 +395,8 @@ TEST(ConnectRetry, RetryBlockerGates)
     many.paSession = true;
     many.captureActive = true;
     EXPECT_EQ(RetryBlocker(GearDevice::Camera, many), "dark-frame capture in progress");
+    many.darkBuild = false;
+    EXPECT_EQ(RetryBlocker(GearDevice::Camera, many), "cannot connect the camera while capture is active");
 }
 
 TEST(ConnectRetry, WithReason)

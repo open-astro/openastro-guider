@@ -41,6 +41,7 @@
 
 #include "gaussian_process_guider.h"
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <iostream>
@@ -59,6 +60,8 @@
 #define DEFAULT_LEARNING_RATE 0.01 // for a smooth parameter adaptation
 
 #define HYSTERESIS 0.1 // for the hybrid mode
+
+#define MAX_DATA_GAP 5400.0 // s of gear time without data, after which the model starts over
 
 GaussianProcessGuider::GaussianProcessGuider(guide_parameters parameters)
     : start_time_(clock::now()), last_time_(clock::now()), control_signal_(0), prediction_(0), last_prediction_end_(0),
@@ -268,6 +271,8 @@ double GaussianProcessGuider::result(double input, double SNR, double time_step,
     double hyst_percentage = 0.0;
     double period_length;
 
+    ResetAfterGap();
+
     if (dithering_active_)
     {
         if (--dither_steps_ <= 0)
@@ -327,8 +332,8 @@ double GaussianProcessGuider::result(double input, double SNR, double time_step,
         {
             prediction_point = std::chrono::duration<double>(clock::now() - start_time_).count();
         }
-        // the point of highest precision shoud be between now and the next step
-        UpdateGP(prediction_point + 0.5 * time_step);
+        // the point of highest precision shoud be between now and the next step, in gear time like the data (#353)
+        UpdateGP(prediction_point + dither_offset_ + 0.5 * time_step);
 
         // the prediction should end after one time step
         prediction_ = PredictGearError(prediction_point + time_step);
@@ -371,6 +376,7 @@ double GaussianProcessGuider::result(double input, double SNR, double time_step,
 
 double GaussianProcessGuider::deduceResult(double time_step, double prediction_point /*= -1.0*/)
 {
+    ResetAfterGap();
     HandleDarkGuiding();
 
     control_signal_ = 0; // no measurement!
@@ -382,8 +388,8 @@ double GaussianProcessGuider::deduceResult(double time_step, double prediction_p
         {
             prediction_point = std::chrono::duration<double>(clock::now() - start_time_).count();
         }
-        // the point of highest precision should be between now and the next step
-        UpdateGP(prediction_point + 0.5 * time_step);
+        // the point of highest precision should be between now and the next step, in gear time like the data (#353)
+        UpdateGP(prediction_point + dither_offset_ + 0.5 * time_step);
 
         // the prediction should end after one time step
         prediction_ = PredictGearError(prediction_point + time_step);
@@ -403,6 +409,21 @@ double GaussianProcessGuider::deduceResult(double time_step, double prediction_p
     }
 
     return control_signal_;
+}
+
+// While guiding is paused or its output is off, no data come. The grid has a straight line for that time, and after more
+// than about two hours the line is most of what the period is found from (#353). reset() keeps the period.
+void GaussianProcessGuider::ResetAfterGap()
+{
+    if (get_number_of_measurements() < 2)
+        return;
+    double const gear_time = std::chrono::duration<double>(clock::now() - start_time_).count() + dither_offset_;
+    double const gap = gear_time - get_second_last_point().timestamp;
+    if (gap > MAX_DATA_GAP)
+    {
+        GPDebug->Log("PPEC: no data for %.0f s, model reset", gap);
+        reset();
+    }
 }
 
 void GaussianProcessGuider::reset()
@@ -686,21 +707,23 @@ void GaussianProcessGuider::UpdatePeriodLength(double period_length)
 Eigen::MatrixXd GaussianProcessGuider::regularize_dataset(const Eigen::VectorXd& timestamps, const Eigen::VectorXd& gear_error,
                                                           const Eigen::VectorXd& variances)
 {
-    size_t N = get_number_of_measurements();
     double grid_interval = GRID_INTERVAL;
-    double last_cell_end = -grid_interval;
-    double last_timestamp = -grid_interval;
+    // The grid starts one cell before the first frame that is still in the circular buffer, not at time 0: after 8192
+    // frames the cells in between were a straight line, and once they filled the grid, the period came from it (#353)
+    double last_cell_end = (std::floor(timestamps(0) / grid_interval) - 1.0) * grid_interval;
+    double last_timestamp = last_cell_end;
     double last_gear_error = 0.0;
     double last_variance = 0.0;
     double gear_error_sum = 0.0;
     double variance_sum = 0.0;
-    int grid_size = static_cast<int>(std::ceil(timestamps(timestamps.size() - 1) / grid_interval)) + 1;
+    // the largest timestamp, which is not the last one after the gear time was set back (a dither, a new target)
+    int grid_size = static_cast<int>(std::ceil((timestamps.maxCoeff() - last_cell_end) / grid_interval)) + 1;
     assert(grid_size > 0);
     Eigen::VectorXd reg_timestamps(grid_size);
     Eigen::VectorXd reg_gear_error(grid_size);
     Eigen::VectorXd reg_variances(grid_size);
     int j = 0;
-    for (size_t i = 0; i < N - 1; ++i)
+    for (Eigen::Index i = 0; i < timestamps.size(); ++i)
     {
 
         if (timestamps(i) < last_cell_end + grid_interval)
@@ -745,16 +768,14 @@ Eigen::MatrixXd GaussianProcessGuider::regularize_dataset(const Eigen::VectorXd&
             }
         }
     }
-    if (j > REGULAR_BUFFER_SIZE)
-    {
-        j = REGULAR_BUFFER_SIZE;
-    }
+    // the newest cells
+    int cells = std::min<int>(j, REGULAR_BUFFER_SIZE);
 
     // We need to output 3 vectors. For simplicity, we join them into a matrix.
-    Eigen::MatrixXd result(3, j);
-    result.row(0) = reg_timestamps.head(j);
-    result.row(1) = reg_gear_error.head(j);
-    result.row(2) = reg_variances.head(j);
+    Eigen::MatrixXd result(3, cells);
+    result.row(0) = reg_timestamps.segment(j - cells, cells);
+    result.row(1) = reg_gear_error.segment(j - cells, cells);
+    result.row(2) = reg_variances.segment(j - cells, cells);
 
     return result;
 }

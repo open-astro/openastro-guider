@@ -148,6 +148,13 @@ Alpaca management (#155, for the guider's query_alpaca_devices):
     GET /management/v1/configureddevices
         The camera and the telescope at device 0, as an Alpaca server lists them.
 
+    With --imaging-gear, also FilterWheel 0 and Focuser 0 (#341), which serve name, connected, names, focusoffsets,
+    position and temperature. Off by default.
+
+    PUT /fake/gear     [connected=<true|false>][&position=<filter>][&focus=<focuser steps>]
+        Both devices' Connected, the wheel's position and the focuser's. Not connected, every property but
+        name and connected answers 1031, as an ASCOM driver does.
+
 Setup checks (#117: set_profile_setup must reach the live mount and camera objects):
 
     GET /fake/pulses[?clear=1]
@@ -348,7 +355,11 @@ stall_call = {"camera": "", "telescope": ""}  # "": every endpoint of the device
 pulse_tail = {"ms": 0, "until": 0.0}  # /fake/pulse_tail, and when IsPulseGuiding clears (time.monotonic)
 stall_count = {"camera": 0, "telescope": 0}  # 0: every request until cleared; N: the next N requests only
 # GET /fake/requests: device -> "<METHOD> <endpoint>" -> requests since the last clear
-requests = {"camera": collections.Counter(), "telescope": collections.Counter()}
+requests = {"camera": collections.Counter(), "telescope": collections.Counter(), "filterwheel": collections.Counter(),
+            "focuser": collections.Counter()}
+# --imaging-gear: a filter wheel and a focuser
+IMAGING_GEAR = False
+gear = {"connected": True, "position": 0, "focus": 12000}
 
 
 def take_injected_error(call):
@@ -865,6 +876,10 @@ class Handler(BaseHTTPRequestHandler):
                 SCOPE_PROPS["guideraterightascension"] = SCOPE_PROPS["guideratedeclination"] = GUIDE_RATE_DEG_S
             elif method == "PUT" and name == "/fake/dec_stick":
                 backlash["slack_ms"] += max(0.0, float(params.get("ms", "0")))
+            elif method == "PUT" and name == "/fake/gear":
+                gear.update(connected=params.get("connected", str(gear["connected"])).lower() == "true",
+                            position=int(params.get("position", gear["position"])),
+                            focus=int(params.get("focus", gear["focus"])))
             elif method == "PUT" and name == "/fake/clouds":
                 clouds.update(frames=max(0, int(params.get("frames", "0"))),
                               dim=max(1.0, float(params.get("dim", "1e6"))))
@@ -955,6 +970,27 @@ class Handler(BaseHTTPRequestHandler):
                            "mechanicalposition": rot["mechanical"],
                            "position": (rot["mechanical"] + rot["sync_offset"]) % 360.0}.get(prop, 0))
 
+    def reply_gear(self):
+        """A request to the --imaging-gear devices; False when it is not one."""
+        m = re.match(r"^/api/v1/(filterwheel|focuser)/0/(\w+)", self.path) if IMAGING_GEAR else None
+        if not m:
+            return False
+        device, prop = m.groups()
+        with state_lock:
+            requests[device][f"{self.command} {prop}"] += 1
+            now = dict(gear)
+        if prop == "connected":
+            self.reply(now["connected"])
+        elif prop == "name":
+            self.reply("Fake Filter Wheel" if device == "filterwheel" else "Fake Focuser")
+        elif not now["connected"]:
+            self.reply_error(1031, f"The {device} is not connected")
+        else:
+            values = ({"names": ["L", "R", "G", "B", "Ha"], "focusoffsets": [0] * 5, "position": now["position"]}
+                      if device == "filterwheel" else {"position": now["focus"], "temperature": 11.5})
+            self.reply(values.get(prop, 0))
+        return True
+
     def stall(self, device, call):
         """Count the request (GET /fake/requests), then sleep the /fake/stall time for the device (or only its
         stalled endpoint), outside the lock."""
@@ -974,13 +1010,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/fake/"):
             return self.control("GET", "")
         if self.path.partition("?")[0] == "/management/v1/configureddevices":
-            return self.reply([
+            return self.reply(([
+                {"DeviceName": "Fake Filter Wheel", "DeviceType": "FilterWheel", "DeviceNumber": 0,
+                 "UniqueID": "fake-filterwheel-0"},
+                {"DeviceName": "Fake Focuser", "DeviceType": "Focuser", "DeviceNumber": 0,
+                 "UniqueID": "fake-focuser-0"},
+            ] if IMAGING_GEAR else []) + [
                 {"DeviceName": PROPS["name"], "DeviceType": "Camera", "DeviceNumber": 0, "UniqueID": "fake-camera-0"},
                 {"DeviceName": SCOPE_PROPS["name"], "DeviceType": "Telescope", "DeviceNumber": 0,
                  "UniqueID": "fake-telescope-0"},
             ])
         if self.path.startswith(ROTATOR_PATH):
             return self.rotator_get(self.path[len(ROTATOR_PATH):].partition("?")[0])
+        if self.reply_gear():
+            return None
         sprop = self.scope_prop_name()
         if sprop is not None:
             self.stall("telescope", sprop)
@@ -1054,6 +1097,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path.startswith("/fake/"):
             return self.control("PUT", body)
+        if self.reply_gear():
+            return None
 
         if self.path.startswith(ROTATOR_PATH + "connected"):
             with state_lock:
@@ -1202,7 +1247,9 @@ if __name__ == "__main__":
     ap.add_argument("--pier-flip", action="store_true",
                     help="sideofpier follows the slews; a slew that changes it is a meridian flip")
     ap.add_argument("--seed", type=int, default=1, help="seeds --seeing-px and --frame-noise once, at start")
+    ap.add_argument("--imaging-gear", action="store_true", help="also serve a filter wheel and a focuser (#341)")
     args = ap.parse_args()
+    IMAGING_GEAR = args.imaging_gear
     W, H = (int(v) for v in args.size.split(","))
     PROPS.update(cameraxsize=W, cameraysize=H, numx=W, numy=H)
     if args.stars > 0:

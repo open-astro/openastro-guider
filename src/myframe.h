@@ -37,6 +37,7 @@
 #ifndef MYFRAME_H_INCLUDED
 #define MYFRAME_H_INCLUDED
 
+#include "camera_reconnect.h"
 #include "dither_random.h" // class DitherRandom
 #include "monotonic_timers.h"
 
@@ -165,13 +166,14 @@ public:
     EquipmentManager *pEquipment = nullptr; // the devices and their selection
     bool CaptureActive = false; // Is camera looping captures?
     bool m_exposurePending = false; // exposure scheduled and not completed
+    bool m_exposureStopRequested = false; // StopCapturing was called while the exposure was pending
     // The camera auto-reconnect succeeded during a capture, and its EquipmentReconnected waits for the first frame
     // after it: a good frame sends it, a failed one EquipmentReconnectFailed (DoTryReconnect, OnExposeComplete).
-    bool m_cameraReconnectUnconfirmed = false;
+    CameraReconnect::Verdict m_cameraReconnect;
     double Stretch_gamma;
     unsigned int m_frameCounter;
     wxDateTime m_guidingStarted;
-    wxStopWatch m_guidingElapsed;
+    monotonic_timers::RunTimer m_guidingElapsed;
     Star::FindMode m_starFindMode;
     double m_minStarHFD;
     bool m_rawImageMode;
@@ -400,7 +402,7 @@ inline double MyFrame::GetPixelScale(double pixelSizeMicrons, int focalLengthMm,
 
 inline double MyFrame::TimeSinceGuidingStarted() const
 {
-    return (double) m_guidingElapsed.Time() / 1000.0;
+    return m_guidingElapsed.ElapsedS();
 }
 
 inline Star::FindMode MyFrame::GetStarFindMode() const

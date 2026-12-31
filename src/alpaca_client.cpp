@@ -163,6 +163,12 @@ void AlpacaClient::SetLogRequests(bool log)
     m_logRequests = log;
 }
 
+void AlpacaClient::SetLogNotConnected(bool log)
+{
+    wxMutexLocker lock(m_mutex);
+    m_logNotConnected = log;
+}
+
 void AlpacaClient::SetGetAttempts(int attempts)
 {
     wxMutexLocker lock(m_mutex);
@@ -441,8 +447,9 @@ bool AlpacaClient::Get(const wxString& endpoint, JsonParser& parser, long *error
     std::string rawAlpacaMessage;
     if (ExtractAlpacaError(parser.Root(), &alpacaErrorNumber, &alpacaErrorMessage, &rawAlpacaMessage))
     {
-        Debug.Write(wxString::Format("AlpacaClient GET: Alpaca API error for %s: ErrorNumber=%d, ErrorMessage=%s\n", endpoint,
-                                     alpacaErrorNumber, alpacaErrorMessage));
+        if (m_logNotConnected || alpacaErrorNumber != AlpacaErrors::kNotConnected)
+            Debug.Write(wxString::Format("AlpacaClient GET: Alpaca API error for %s: ErrorNumber=%d, ErrorMessage=%s\n",
+                                         endpoint, alpacaErrorNumber, alpacaErrorMessage));
         if (errorCode)
         {
             *errorCode = alpacaErrorNumber;

@@ -409,7 +409,8 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration, b
         AlpacaErrors::CallError callError;
         // Started before the request, as upstream ScopeASCOM does: a PulseGuide that blocks
         // while the pulse runs has already spent that time, and it must not be waited for again.
-        wxStopWatch swatch;
+        monotonic_timers::RunTimer swatch; // the steady clock (#369)
+        swatch.Start();
         const bool accepted = m_client->PutAction(endpoint, "PulseGuide", params, &errorCode, nullptr, &callError, &limits);
         *refused = AlpacaErrors::RequestRefused(callError);
         if (!accepted)
@@ -421,7 +422,7 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration, b
                 // it would wait on the same mount
                 Debug.Write(wxString::Format("Alpaca Mount: PulseGuide %s %d ms given up after %ld ms, a stop was "
                                              "requested\n",
-                                             DirectionChar(direction), duration, swatch.Time()));
+                                             DirectionChar(direction), duration, (long) swatch.ElapsedMs()));
                 throw ERROR_INFO("Alpaca Mount: pulseguide request given up on a stop");
             }
 
@@ -439,7 +440,7 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration, b
             throw ERROR_INFO("Alpaca Mount: pulseguide command failed, HTTP " + wxString::Format("%ld", errorCode));
         }
 
-        long callMs = swatch.Time();
+        long callMs = (long) swatch.ElapsedMs();
         Debug.Write(wxString::Format("PulseGuide call took %ld ms\n", callMs));
 
         // Alpaca pulseguide is asynchronous, so we need to wait for it to complete
@@ -475,11 +476,11 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration, b
                 if (!IsGuiding(false))
                 {
                     Debug.Write(wxString::Format("scope move finished after %ld + %ld ms, %d polls\n", (long) duration,
-                                                 swatch.Time() - (long) duration, polls));
+                                                 (long) swatch.ElapsedMs() - (long) duration, polls));
                     break;
                 }
 
-                if (PulseWait::CompletionTimedOut((long) duration, swatch.Time(), callMs))
+                if (PulseWait::CompletionTimedOut((long) duration, (long) swatch.ElapsedMs(), callMs))
                 {
                     timeoutExceeded = true;
                     break;
@@ -489,7 +490,7 @@ Mount::MOVE_RESULT ScopeAlpaca::Guide(GUIDE_DIRECTION direction, int duration, b
             if (timeoutExceeded && IsGuiding(false))
             {
                 Debug.Write(wxString::Format("scope still moving %ld ms after a %ld ms pulse, %d polls\n",
-                                             swatch.Time() - (long) duration, (long) duration, polls + 1));
+                                             (long) swatch.ElapsedMs() - (long) duration, (long) duration, polls + 1));
                 throw ERROR_INFO("timeout exceeded waiting for guiding pulse to complete");
             }
         }
