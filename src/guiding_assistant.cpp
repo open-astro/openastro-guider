@@ -194,12 +194,12 @@ static void LogGAResults(const GADetails& d)
     Debug.Write(str);
 }
 
-// How a completed backlash test ended, from the tool's measurement quality
-static ga_math::BacklashOutcome BacklashOutcomeOf(BacklashTool::MeasurementResults qual)
+// How a completed backlash test ended. One whose trial pulse missed has no usable result (#350).
+static ga_math::BacklashOutcome BacklashOutcomeOf(backlash_measure::Result result)
 {
-    if (qual == BacklashTool::MEASUREMENT_VALID)
+    if (result == backlash_measure::Result::Valid)
         return ga_math::BacklashOutcome::Valid;
-    if (qual == BacklashTool::MEASUREMENT_TOO_FEW_NORTH)
+    if (result == backlash_measure::Result::TooFewNorth)
         return ga_math::BacklashOutcome::Impaired;
     return ga_math::BacklashOutcome::Aborted;
 }
@@ -840,18 +840,18 @@ static void HeadlessGABacklashStep(const PHD_Point& camLoc)
     {
         try
         {
-            ga_math::BacklashOutcome outcome = BacklashOutcomeOf(blt->GetMeasurementQuality());
+            const backlash_measure::Measurement& msmt = blt->GetMeasurement();
+            ga_math::BacklashOutcome outcome = BacklashOutcomeOf(msmt.result);
             bool usable = ga_math::BacklashOutcomeUsable(outcome);
             if (usable)
             {
                 s_ga.backlashOutcome = outcome;
-                s_ga.backlashPx = blt->GetBacklashResultPx();
-                s_ga.backlashMs = blt->GetBacklashResultMs();
-                double bltSigmaPx;
-                blt->GetBacklashSigma(&bltSigmaPx, &s_ga.backlashSigmaMs);
+                s_ga.backlashPx = msmt.px;
+                s_ga.backlashMs = msmt.ms;
+                s_ga.backlashSigmaMs = msmt.sigmaMs;
                 wxString outStr;
-                s_ga.backlashInfo =
-                    FormatBacklashResult(outcome, s_ga.backlashMs, s_ga.backlashSigmaMs, s_ga.backlashPx, bltSigmaPx, &outStr);
+                s_ga.backlashInfo = FormatBacklashResult(outcome, s_ga.backlashMs, s_ga.backlashSigmaMs, s_ga.backlashPx,
+                                                         msmt.sigmaPx, &outStr);
                 outStr += "\n";
                 GuideLog.NotifyGAResult("Backlash=" + outStr);
                 Debug.Write("BLT: Reported result = " + outStr);

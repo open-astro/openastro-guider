@@ -1,0 +1,140 @@
+/*
+ *  backlash_measure.cpp
+ *  PHD Guiding
+ *
+ *  See backlash_measure.h.
+ */
+
+#include "backlash_measure.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace backlash_measure
+{
+
+static const double MIN_LEG_MS = 8000.;
+static const double MEASURABLE_BACKLASH_MS = 4000.;
+static const double PASS_FRACTION = 0.9; // of a North step, for a South step to count as good
+static const double MAX_SIGMA_STEPS = 0.5; // the worst uncertainty of a usable result, in steps
+// The least the distances of two pulses are taken to differ by, as a fraction of a step. A dozen steps cannot show that
+// a mount is more even than this, or that it moves South exactly as fast as North.
+static const double MIN_MOTION_SCATTER = 0.03;
+static const double MAX_NEGATIVE_MS = 200.;
+static const double MAX_SIGMAS = 3.;
+
+int LegStepCount(int pulseMs, double clearedMs)
+{
+    double steps = std::max(std::ceil(MIN_LEG_MS / pulseMs), 1.5 * clearedMs / pulseMs);
+    return static_cast<int>(std::max(steps, std::ceil(MEASURABLE_BACKLASH_MS / pulseMs) + STEADY_SOUTH_STEPS));
+}
+
+// What makes the North steps differ, as variances in px^2
+struct StepScatter
+{
+    double position; // of one measured star position
+    double motion; // of the distance one pulse moves the mount
+};
+
+// An error of one position makes one step longer and the next one shorter, so it shows as a negative correlation between
+// neighbours; uneven motion does not. The two add up very differently over a leg.
+static StepScatter ScatterOf(const std::vector<double>& positions, double meanStep)
+{
+    size_t steps = positions.size() - 1;
+    double sumSq = 0.;
+    double sumLag = 0.;
+    double prev = 0.;
+    for (size_t i = 1; i <= steps; i++)
+    {
+        double dev = positions[i] - positions[i - 1] - meanStep;
+        sumSq += dev * dev;
+        sumLag += dev * prev;
+        prev = dev;
+    }
+    double total = sumSq / (steps - 1); // of the step lengths
+    StepScatter s;
+    // taking off the mean makes even independent steps look correlated by -total / steps
+    double correlated = -sumLag / (steps - 1) - total / steps;
+    s.position = std::min(std::max(correlated, 0.), total / 2.);
+    s.motion = std::max(total - 2. * s.position, std::pow(MIN_MOTION_SCATTER * meanStep, 2));
+    return s;
+}
+
+// The number of South steps at which the mount has made STEADY_SOUTH_STEPS good ones in a row, 0 if it never does
+static size_t SteadyAt(const std::vector<double>& south, double northStep, double driftPerStep)
+{
+    int good = 0;
+    double prev = 0.;
+    for (size_t i = 1; i < south.size(); i++)
+    {
+        double travel = south[i - 1] - south[i] + driftPerStep;
+        // the average with the step before allows for mounts that move short-long-short-long
+        bool isGood = travel > 0. && std::max(travel, (travel + prev) / 2.) >= PASS_FRACTION * northStep;
+        good = isGood ? good + 1 : 0;
+        if (good == STEADY_SOUTH_STEPS)
+            return i;
+        prev = travel;
+    }
+    return 0;
+}
+
+Measurement Measure(const std::vector<double>& north, const std::vector<double>& south, int pulseMs, double northDriftPx)
+{
+    Measurement m;
+    if (north.size() < 4 || pulseMs <= 0)
+        return m;
+
+    double northSteps = static_cast<double>(north.size() - 1);
+    double rawStep = (north.back() - north.front()) / northSteps;
+    double driftPerStep = northDriftPx / northSteps;
+    double northStep = rawStep - driftPerStep;
+    if (northStep <= 0.)
+    {
+        m.result = Result::Erratic;
+        return m;
+    }
+    m.northRate = northStep / pulseMs;
+
+    size_t steps = SteadyAt(south, northStep, driftPerStep);
+    if (steps == 0)
+    {
+        m.result = Result::TooFewSouth;
+        return m;
+    }
+
+    // the backlash is what is missing from the travel the same pulses gave going North
+    double travel = south.front() - south[steps] + steps * driftPerStep;
+    m.px = steps * northStep - travel;
+
+    // In time, it is steps * pulse - travel / northRate, and three positions have an error in it: the first North
+    // one, the last North one (where the South leg begins too) and the last South one used. Uneven motion adds up
+    // over the South steps that moved the star, and over the North leg in the rate.
+    double moved = travel / northStep;
+    double share = moved / northSteps;
+    StepScatter scatter = ScatterOf(north, rawStep);
+    double variance =
+        scatter.position * ((1. - share) * (1. - share) + share * share + 1.) + scatter.motion * (moved + moved * share);
+    m.sigmaPx = std::sqrt(variance);
+    m.sigmaMs = m.sigmaPx / m.northRate;
+
+    // it went clearly further South than the same pulses took it North
+    bool negative = m.px / m.northRate < -std::max(MAX_NEGATIVE_MS, MAX_SIGMAS * m.sigmaMs);
+    if (negative || m.sigmaPx > MAX_SIGMA_STEPS * northStep)
+        m.result = Result::Erratic;
+    else if (m.px >= 0.7 * northSteps * northStep)
+        m.result = Result::TooFewNorth;
+    else
+        m.result = Result::Valid;
+
+    m.px = std::max(m.px, 0.);
+    m.ms = static_cast<int>(m.px / m.northRate);
+    return m;
+}
+
+bool TrialMissed(double missPx, double tolerancePx, double sigmaPx)
+{
+    return std::fabs(missPx) > std::max(tolerancePx, MAX_SIGMAS * sigmaPx);
+}
+
+} // namespace backlash_measure

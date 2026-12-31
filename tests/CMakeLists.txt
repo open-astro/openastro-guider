@@ -779,6 +779,19 @@ set_property(TARGET test_monotonic_timers PROPERTY FOLDER "Unit tests")
 add_test(NAME test_monotonic_timers COMMAND test_monotonic_timers)
 
 ############################################################################
+# test_backlash_measure  --  backlash_measure.cpp: the arithmetic of the Dec
+# backlash measurement (#350), on a simulated mount with a known backlash,
+# drift, position noise and uneven steps. std-only.
+############################################################################
+add_executable(test_backlash_measure
+  ${PHD_TESTS_DIR}/guiding/test_backlash_measure.cpp
+  ${phd_src_dir}/backlash_measure.cpp
+)
+target_link_libraries(test_backlash_measure PRIVATE phd_test_common)
+set_property(TARGET test_backlash_measure PROPERTY FOLDER "Unit tests")
+add_test(NAME test_backlash_measure COMMAND test_backlash_measure)
+
+############################################################################
 # test_frame_reject  --  frame_reject.cpp (MassChecker and DistanceChecker,
 # the frame rejection GuiderMultiStar::UpdateCurrentPosition runs) and
 # multistar_refine.h (the multi-star refine step GuiderMultiStar::RefineOffset

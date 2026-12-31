@@ -254,6 +254,8 @@ source_group(Scopes FILES ${scopes_SRC})
 set(guiding_SRC
   ${phd_src_dir}/backlash_comp.cpp
   ${phd_src_dir}/backlash_comp.h
+  ${phd_src_dir}/backlash_measure.cpp
+  ${phd_src_dir}/backlash_measure.h
   ${phd_src_dir}/guide_algorithm_hysteresis.cpp
   ${phd_src_dir}/guide_algorithm_hysteresis.h
   ${phd_src_dir}/guide_algorithm_gaussian_process.cpp # MPI.IS PEC Guider: requires link to the GP target (contrib)

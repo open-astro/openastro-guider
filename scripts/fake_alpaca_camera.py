@@ -200,6 +200,9 @@ by default, and with none given the frames, pulses and readings are exactly what
         low SNR or low mass). A thin cloud is findable: at F=1000 that star peaks at 40 ADU and the
         guider still finds it on about a third of the frames at SNR 9-12, which only its
         mass-change check rejects.
+    PUT /fake/dec_stick   ms=<N>
+        The Dec axis sticks: the next N ms of Dec pulse do not move the field, in either direction, on top of
+        what is left of the backlash. A reversal starts over with --dec-backlash-ms, which must be on.
     GET /fake/truth
         What the guider should measure, as JSON: the true xAngle and yAngle (deg, -180..180, the pier
         flip included), ra_rate_px_per_ms and dec_rate_px_per_ms (the RA rate at the telescope's current
@@ -817,6 +820,8 @@ class Handler(BaseHTTPRequestHandler):
                 clouds.update(frames=0)
                 decoys.clear()
                 SCOPE_PROPS["guideraterightascension"] = SCOPE_PROPS["guideratedeclination"] = GUIDE_RATE_DEG_S
+            elif method == "PUT" and name == "/fake/dec_stick":
+                backlash["slack_ms"] += max(0.0, float(params.get("ms", "0")))
             elif method == "PUT" and name == "/fake/clouds":
                 clouds.update(frames=max(0, int(params.get("frames", "0"))),
                               dim=max(1.0, float(params.get("dim", "1e6"))))
