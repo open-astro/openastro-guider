@@ -3,10 +3,12 @@
 // production translation unit links here directly: it has no wx/Mount coupling,
 // so it compiles unmodified against the shadow phd.h.
 //
-// The transforms rotate a vector by the calibration RA-axis angle and skew the
-// Dec component by the axis-orthogonality error. Tests lean on invariants:
-//   - with perfect orthogonality (yAngleError == 0) the transform is a pure
-//     rotation, so it preserves length and round-trips exactly;
+// The transforms rotate a vector by the calibration RA-axis angle and negate Dec
+// when the calibration found it mirrored. The axes are square on the sky, so a Dec
+// angle measured off square changes nothing else (#348). Tests lean on invariants:
+//   - the transform preserves length and round-trips exactly, at any camera angle,
+//     mirrored or not, however far off square the calibration was;
+//   - a pure RA offset has no Dec part and a pure Dec offset no RA part;
 //   - a known 90-degree calibration rotates (1,0) to (0,-1);
 //   - the documented mountTheta sign flip kicks in for |yAngleError| > pi/2;
 //   - the exposed intermediates match hypot()/atan2() of the input.
@@ -18,6 +20,16 @@
 #include <cmath>
 
 using namespace calibration_transform;
+
+namespace
+{
+
+double Rad(double deg)
+{
+    return deg * M_PI / 180.;
+}
+
+} // namespace
 
 TEST(CalibrationTransform, PerfectOrthogonalityPreservesLength)
 {
@@ -54,16 +66,73 @@ TEST(CalibrationTransform, KnownNinetyDegreeRotation)
     EXPECT_NEAR(r.cameraTheta, 0.0, 1e-12);
 }
 
-TEST(CalibrationTransform, OrthogonalityErrorSkewsOnlyDecComponent)
+TEST(CalibrationTransform, AuditExampleRaOffsetDoesNotLeakIntoDec)
 {
-    // The X (RA) component depends only on cal; the Y (Dec) component carries
-    // the extra yAngleError term. So changing yAngleError must leave mount.x
-    // unchanged but move mount.y.
-    const double cal = 0.3;
-    CamToMount a = CameraToMount(2.0, 1.0, cal, 0.0);
-    CamToMount b = CameraToMount(2.0, 1.0, cal, 0.4);
-    EXPECT_NEAR(a.mount.x, b.mount.x, 1e-12); // RA component unaffected
-    EXPECT_NE(a.mount.y, b.mount.y); // Dec component skewed
+    // #348: axes measured at 30 and 126 deg (6 deg off square), a pure RA offset of 10 px read
+    // 1.05 px in Dec
+    const double x = Rad(30.);
+    CamToMount r = CameraToMount(10. * std::cos(x), 10. * std::sin(x), x, YAngleError(x, Rad(126.)));
+    EXPECT_NEAR(r.mount.x, 10., 1e-12);
+    EXPECT_NEAR(r.mount.y, 0., 1e-12);
+}
+
+TEST(CalibrationTransform, CalibrationOffSquareReadsTheTrueAxesAndRoundTrips)
+{
+    // The sky's Dec axis is square to RA; the calibration measured it skew deg away from there
+    for (double xDeg = -180.; xDeg < 180.; xDeg += 15.)
+        for (bool mirrored : { false, true })
+            for (double skew : { 0., 6., -6., 12., -12. })
+            {
+                SCOPED_TRACE(testing::Message() << "xAngle " << xDeg << " mirrored " << mirrored << " skew " << skew);
+                const double x = Rad(xDeg);
+                const double trueY = x + (mirrored ? -M_PI / 2. : M_PI / 2.);
+                const double err = YAngleError(x, trueY + Rad(skew));
+                EXPECT_EQ(DecMirrored(err), mirrored);
+
+                for (XY m :
+                     { XY { 10., 0. }, XY { -10., 0. }, XY { 0., 10. }, XY { 0., -10. }, XY { 7., -3. }, XY { -2., -5. } })
+                {
+                    const XY cam { m.x * std::cos(x) + m.y * std::cos(trueY), m.x * std::sin(x) + m.y * std::sin(trueY) };
+                    const CamToMount fwd = CameraToMount(cam.x, cam.y, x, err);
+                    EXPECT_NEAR(fwd.mount.x, m.x, 1e-12);
+                    EXPECT_NEAR(fwd.mount.y, m.y, 1e-12);
+                    EXPECT_NEAR(fwd.mount.y, std::sin(fwd.yAngle) * fwd.hyp, 1e-12); // the logged angle is the one used
+
+                    const MountToCam back = MountToCamera(fwd.mount.x, fwd.mount.y, x, err);
+                    EXPECT_NEAR(back.camera.x, cam.x, 1e-12);
+                    EXPECT_NEAR(back.camera.y, cam.y, 1e-12);
+                }
+            }
+}
+
+TEST(CalibrationTransform, BothDirectionsAgreeOnTheDecSideNearParallelAxes)
+{
+    // |yAngleError| = pi/2 is where the side of Dec changes: both transforms must change there together
+    for (double at : { M_PI / 2., -M_PI / 2. })
+        for (double off : { -1e-9, 0., 1e-9 })
+        {
+            const double err = at + off;
+            const CamToMount fwd = CameraToMount(3., 4., 0.7, err);
+            const CamToMount square = CameraToMount(3., 4., 0.7, 0.);
+            EXPECT_NEAR(fwd.mount.y, DecMirrored(err) ? -square.mount.y : square.mount.y, 1e-12) << err;
+            const MountToCam back = MountToCamera(fwd.mount.x, fwd.mount.y, 0.7, err);
+            EXPECT_NEAR(back.camera.x, 3., 1e-12) << err;
+            EXPECT_NEAR(back.camera.y, 4., 1e-12) << err;
+        }
+    EXPECT_FALSE(DecMirrored(M_PI / 2.));
+    EXPECT_TRUE(DecMirrored(M_PI / 2. + 1e-9));
+    EXPECT_TRUE(DecMirrored(-M_PI)); // norm_angle's range starts at -pi
+}
+
+TEST(CalibrationTransform, YAngleErrorKeepsTheMeasuredAngle)
+{
+    // The quality check: Mount::yAngle() rebuilds the Dec angle as measured from xAngle and the error
+    for (double skew : { 6., -12., 174. })
+    {
+        const double x = Rad(200.);
+        const double err = YAngleError(x, x + M_PI / 2. + Rad(skew));
+        EXPECT_NEAR(err, Rad(-skew), 1e-12);
+    }
 }
 
 TEST(CalibrationTransform, MountToCameraSignFlipsForLargeOrthogonalityError)
@@ -85,7 +154,8 @@ TEST(CalibrationTransform, ExposedIntermediatesMatchInputGeometry)
     EXPECT_NEAR(r.hyp, 5.0, 1e-12); // hypot(3,4)
     EXPECT_NEAR(r.cameraTheta, std::atan2(4.0, 3.0), 1e-12);
     EXPECT_NEAR(r.xAngle, r.cameraTheta - 0.5, 1e-12);
-    EXPECT_NEAR(r.yAngle, r.cameraTheta - (0.5 + 0.1), 1e-12);
+    EXPECT_NEAR(r.yAngle, r.xAngle, 1e-12); // 0.1 off square is not a rotation
+    EXPECT_NEAR(CameraToMount(3.0, 4.0, 0.5, M_PI - 0.1).yAngle, r.xAngle - M_PI, 1e-12); // mirrored
 }
 
 TEST(CalibrationTransform, ZeroVectorMapsToZero)

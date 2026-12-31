@@ -6,8 +6,11 @@
  *  be unit tested without wxWidgets, a Mount instance, or a live scope.
  *
  *  These convert between camera pixel vectors and mount (RA/Dec) vectors using
- *  the calibration's RA-axis angle (xAngle) and the measured axis-orthogonality
- *  error (yAngleError). Everything here is a free function over plain numbers:
+ *  the calibration's RA-axis angle (xAngle) and which side of it Dec is on. The
+ *  RA and Dec axes are square on the sky, so Dec is taken exactly square to RA:
+ *  the measured axis-orthogonality error (yAngleError) says only whether Dec is
+ *  mirrored, and how far it is from 0 or pi is the error of the calibration, not
+ *  an angle to correct for (#348). Everything here is a free function over plain numbers:
  *  no wxWidgets, no PHD_Point (point.h also declares ShiftPoint, which pulls in
  *  wxLongLong), no member state, no logging. Mount::Transform* read their
  *  members, call these, and keep the validity checks + Debug logging.
@@ -63,7 +66,7 @@ struct CamToMount
     double hyp = 0.; // vector length (preserved by the rotation)
     double cameraTheta = 0.; // input vector angle (radians)
     double xAngle = 0.; // cameraTheta - calXAngle
-    double yAngle = 0.; // cameraTheta - (calXAngle + yAngleError)
+    double yAngle = 0.; // the angle whose sine is the Dec part: xAngle, or xAngle - pi when Dec is mirrored
 };
 
 // Result of MountToCamera, including the intermediates Mount::Transform* logs.
@@ -75,19 +78,25 @@ struct MountToCam
     double xAngle = 0.; // mountTheta + calXAngle
 };
 
-// Camera pixel vector -> mount vector. calXAngle is the calibration RA-axis
-// angle; yAngleError is the axis-orthogonality error. Mirrors
+// Whether a calibration with this axis-orthogonality error has a mirrored Dec axis: the error is
+// nearer to +-pi than to 0. At pi/2 the two measured axes are parallel and either answer is a
+// guess; Scope::SanityCheckCalibration alerts long before that (over 12.5 deg off square).
+bool DecMirrored(double yAngleError);
+
+// Camera pixel vector -> mount vector: a rotation by the calibration RA-axis angle calXAngle,
+// with Dec negated when DecMirrored(yAngleError). Used by
 // Mount::TransformCameraCoordinatesToMountCoordinates.
 CamToMount CameraToMount(double camX, double camY, double calXAngle, double yAngleError);
 
-// Mount vector -> camera pixel vector. Mirrors
-// Mount::TransformMountCoordinatesToCameraCoordinates (including the
-// mountTheta sign flip when |yAngleError| > pi/2).
+// Mount vector -> camera pixel vector, the exact inverse of CameraToMount (mountTheta changes
+// sign when DecMirrored(yAngleError)). Used by
+// Mount::TransformMountCoordinatesToCameraCoordinates.
 MountToCam MountToCamera(double mountX, double mountY, double calXAngle, double yAngleError);
 
 // The axis-orthogonality error of a calibration, norm_angle(xAngle - yAngle + pi/2): about 0
 // when a North pulse moves the star at the angle of a West pulse's motion minus pi/2, about pi
-// when the Dec axis is mirrored. Mount::SetCalibration stores it as m_yAngleError.
+// when the Dec axis is mirrored. Mount::SetCalibration stores it as m_yAngleError, from which
+// Mount::yAngle() gives back the Dec angle as measured.
 double YAngleError(double calXAngle, double calYAngle);
 
 // What Mount::AdjustCalibrationForScopePointing does with the RA rate when guiding starts (#157).

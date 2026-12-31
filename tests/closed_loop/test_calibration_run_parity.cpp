@@ -44,6 +44,15 @@
 // nudge's South pulses. Which scenarios reach it depends on the compiler's
 // rounding; NudgeCosinePastOne reaches both with exact positions.
 //
+// The third is how much further South the nudge has to go (#348). The twin took
+// the Dec part of that distance along an axis as far on the other side of
+// square as the calibration had measured Dec on this one; the run takes it
+// square to RA. A calibration that measured the axes square must still match
+// the twin exactly. In one that did not, the first difference must be the
+// nudge's "South nudging" line, everything before it must match exactly, and
+// after it only the nudge's South pulses may differ, not the calibration
+// measured nor the outcome.
+//
 // Since #141 the extracted run sizes the RA step for the Dec it reads at Begin,
 // which the twin never did. The differential therefore runs it with that read
 // failing (UNKNOWN_DECLINATION), where it must still be the twin exactly, and
@@ -348,6 +357,64 @@ bool PlanActsAfter(const Plan& plan, int f)
     return last > f;
 }
 
+// What a run that differs from the twin only in its South nudge, first at event
+// i, must still share with it: the pulses but for the nudge's own South ones,
+// none over a step, the calibration measured, the mount reads and the outcome
+// (unless a frame hook acts after that frame, when the two are in different
+// places). The events before i are known to match.
+::testing::AssertionResult SameButForTheNudge(const Scenario& sc, const Pair& p, size_t i)
+{
+    const CalOutcome& a = p.legacy;
+    const CalOutcome& b = p.extracted;
+    const int f = a.events[i].frame;
+    const int stepMs = sc.plan.stepAt >= 0 && sc.plan.stepAt <= f ? sc.plan.stepTo : sc.settings.stepMs;
+    auto isNudge = [stepMs](const std::pair<Dir, int>& pulse)
+    { return pulse.first == Dir::South && pulse.second >= 0 && pulse.second <= stepMs; };
+    const std::vector<std::pair<Dir, int>>& pa = p.legacyPulses;
+    const std::vector<std::pair<Dir, int>>& pb = p.extractedPulses;
+    auto firstDifferent = std::mismatch(pa.begin(), pa.end(), pb.begin(), pb.end());
+    if (!std::all_of(firstDifferent.first, pa.end(), isNudge) || !std::all_of(firstDifferent.second, pb.end(), isNudge))
+        return ::testing::AssertionFailure() << "a pulse that differs is not a nudge";
+    const Measured& ma = a.measured;
+    const Measured& mb = b.measured;
+    if (!Same(ma.xAngle, mb.xAngle) || !Same(ma.xRate, mb.xRate) || !Same(ma.yAngle, mb.yAngle) || !Same(ma.yRate, mb.yRate) ||
+        ma.raParity != mb.raParity || ma.decParity != mb.decParity || ma.raStepCount != mb.raStepCount ||
+        ma.decStepCount != mb.decStepCount || !SameSteps(ma.raSteps, mb.raSteps) || !SameSteps(ma.decSteps, mb.decSteps))
+        return ::testing::AssertionFailure() << "measured calibration differs";
+    if (PlanActsAfter(sc.plan, f))
+        return ::testing::AssertionSuccess();
+    if (a.outcome != b.outcome || a.fail != b.fail)
+        return ::testing::AssertionFailure()
+            << "outcome " << (int) a.outcome << "/" << (int) b.outcome << " fail " << (int) a.fail << "/" << (int) b.fail;
+    if (p.legacyProbes != p.extractedProbes)
+        return ::testing::AssertionFailure()
+            << "mount reads differ: " << p.legacyProbes.size() << "/" << p.extractedProbes.size();
+    return ::testing::AssertionSuccess();
+}
+
+// #348: the index of the event where the twin's South nudge measured Dec off
+// square and the run's square to RA: the first event that differs is the
+// nudge's distance (or, when that rounds to the same text, the pulse it came
+// to), and the calibration's axes are not square. -1 for any other scenario.
+int NudgeSquareDecEvent(const Pair& p)
+{
+    const std::vector<Event>& a = p.legacy.events;
+    const std::vector<Event>& b = p.extracted.events;
+    auto differ = std::mismatch(a.begin(), a.end(), b.begin(), b.end(), SameEvent);
+    if (differ.first == a.end() || differ.second == b.end())
+        return -1;
+    const Event& ea = *differ.first;
+    const Event& eb = *differ.second;
+    auto bothSay = [&](const char *prefix) { return ea.text.rfind(prefix, 0) == 0 && eb.text.rfind(prefix, 0) == 0; };
+    if (ea.kind != Event::Debug || eb.kind != Event::Debug ||
+        !(bothSay("South nudging, decAmt = ") || bothSay("Sending NudgeSouth pulse")))
+        return -1;
+    const Measured& m = p.legacy.measured;
+    if (std::fabs(std::cos(m.xAngle - m.yAngle)) < 1e-9)
+        return -1;
+    return (int) (differ.first - a.begin());
+}
+
 // A #154 scenario, at event i (NudgeClampedEvent):
 //   - the cosine rounded past +1 (the star went past the lock along the North
 //     leg): the run's angle is 0 where the twin's was NaN; both stop the nudge
@@ -384,35 +451,22 @@ bool PlanActsAfter(const Plan& plan, int f)
     const std::vector<std::pair<Dir, int>>& pb = p.extractedPulses;
     if (pb.size() < pa.size() || !std::equal(pa.begin(), pa.end(), pb.begin()))
         return ::testing::AssertionFailure() << "#154: the twin's pulses are not the run's first ones";
-    const int stepMs = sc.plan.stepAt >= 0 && sc.plan.stepAt <= f ? sc.plan.stepTo : sc.settings.stepMs;
-    for (size_t k = pa.size(); k < pb.size(); k++)
-        if (pb[k].first != Dir::South || pb[k].second < 0 || pb[k].second > stepMs)
-            return ::testing::AssertionFailure() << "#154: pulse " << k << " is not a nudge";
-    const Measured& ma = a.measured;
-    const Measured& mb = b.measured;
-    if (!Same(ma.xAngle, mb.xAngle) || !Same(ma.xRate, mb.xRate) || !Same(ma.yAngle, mb.yAngle) || !Same(ma.yRate, mb.yRate) ||
-        ma.raParity != mb.raParity || ma.decParity != mb.decParity || ma.raStepCount != mb.raStepCount ||
-        ma.decStepCount != mb.decStepCount || !SameSteps(ma.raSteps, mb.raSteps) || !SameSteps(ma.decSteps, mb.decSteps))
-        return ::testing::AssertionFailure() << "#154: measured calibration differs";
-    if (PlanActsAfter(sc.plan, f))
-        return ::testing::AssertionSuccess();
-    if (a.outcome != b.outcome || a.fail != b.fail || b.frames < a.frames)
-        return ::testing::AssertionFailure()
-            << "#154: outcome " << (int) a.outcome << "/" << (int) b.outcome << " fail " << (int) a.fail << "/" << (int) b.fail;
-    if (p.legacyProbes != p.extractedProbes)
-        return ::testing::AssertionFailure()
-            << "#154: mount reads differ: " << p.legacyProbes.size() << "/" << p.extractedProbes.size();
-    return ::testing::AssertionSuccess();
+    if (!PlanActsAfter(sc.plan, f) && b.frames < a.frames)
+        return ::testing::AssertionFailure() << "#154: frames " << a.frames << "/" << b.frames;
+    return SameButForTheNudge(sc, p, i);
 }
 
-// The comparison a scenario gets: the twin exactly, except on the #148 and #154 paths
+// The comparison a scenario gets: the twin exactly, except on the #148, #154 and #348 paths
 ::testing::AssertionResult Matches(const Scenario& sc, const Pair& p)
 {
     int f = DecModeChangedFrame(sc, p.legacy);
     if (f >= 0)
         return IdenticalUntilDecModeChanged(sc, p, f);
     int i = NudgeClampedEvent(p);
-    return i < 0 ? Identical(p) : IdenticalUntilNudgeClamped(sc, p, (size_t) i);
+    if (i >= 0)
+        return IdenticalUntilNudgeClamped(sc, p, (size_t) i);
+    i = NudgeSquareDecEvent(p);
+    return i < 0 ? Identical(p) : SameButForTheNudge(sc, p, (size_t) i);
 }
 
 // What the scenarios exercised, so a passing run cannot be a vacuous one
@@ -420,7 +474,8 @@ struct Coverage
 {
     int complete = 0, completeDecNone = 0, reentered = 0, decModeChanged = 0, raFail = 0, decFail = 0, backlashFail = 0,
         cleared = 0, backlashProceed = 0, backlashAccepted = 0, nudges = 0, nudgeWrongWay = 0, eastAdvisory = 0,
-        southAdvisory = 0, assumeOrtho = 0, parityOdd = 0, noCoords = 0, ranOut = 0, nudgeClampedPi = 0, nudgeClampedZero = 0;
+        southAdvisory = 0, assumeOrtho = 0, parityOdd = 0, noCoords = 0, ranOut = 0, nudgeClampedPi = 0, nudgeClampedZero = 0,
+        nudgeSquareDec = 0;
 
     void Add(const Pair& p)
     {
@@ -433,6 +488,7 @@ struct Coverage
             nudgeClampedPi += pi;
             nudgeClampedZero += !pi;
         }
+        nudgeSquareDec += NudgeSquareDecEvent(p) >= 0;
         // the twin re-entered Complete (#148); the run failed on that frame instead
         decModeChanged += p.extracted.fail == Fail::DecModeChanged;
         if (o.outcome == Outcome::Complete)
@@ -624,7 +680,8 @@ TEST(CalibrationRunParity, ScenarioMatrix)
     EXPECT_GT(cov.complete, 0);
     EXPECT_GT(cov.completeDecNone, 0);
     EXPECT_GT(cov.backlashAccepted, 0);
-    EXPECT_GT(cov.nudges, 0);
+    EXPECT_GT(cov.nudges, cov.nudgeSquareDec);
+    EXPECT_GT(cov.nudgeSquareDec, 0);
     EXPECT_GT(cov.assumeOrtho, 0);
     EXPECT_GT(cov.noCoords, 0);
 }
@@ -796,7 +853,8 @@ TEST(CalibrationRunParity, RandomScenarios)
     EXPECT_GT(cov.cleared, 0);
     EXPECT_GT(cov.reentered, 0);
     EXPECT_GT(cov.decModeChanged, 0);
-    EXPECT_GT(cov.nudges, 0);
+    EXPECT_GT(cov.nudges, cov.nudgeSquareDec);
+    EXPECT_GT(cov.nudgeSquareDec, 0);
     EXPECT_GT(cov.eastAdvisory, 0);
     EXPECT_GT(cov.southAdvisory, 0);
     EXPECT_GT(cov.assumeOrtho, 0);

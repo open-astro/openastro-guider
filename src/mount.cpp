@@ -908,8 +908,9 @@ bool Mount::TransformCameraCoordinatesToMountCoordinates(const PHD_Point& camera
             Debug.Write(wxString::Format("CameraToMount -- cameraTheta (%.2f) - m_xAngle (%.2f) = xAngle (%.2f = %.2f)\n",
                                          r.cameraTheta, m_cal.xAngle, r.xAngle, norm_angle(r.xAngle)));
             Debug.Write(wxString::Format(
-                "CameraToMount -- cameraTheta (%.2f) - (m_xAngle (%.2f) + m_yAngleError (%.2f)) = yAngle (%.2f = %.2f)\n",
-                r.cameraTheta, m_cal.xAngle, m_yAngleError, r.yAngle, norm_angle(r.yAngle)));
+                "CameraToMount -- xAngle (%.2f) - %s = yAngle (%.2f = %.2f), m_yAngleError (%.2f) sets the Dec side only\n",
+                r.xAngle, calibration_transform::DecMirrored(m_yAngleError) ? "pi (Dec mirrored)" : "0", r.yAngle,
+                norm_angle(r.yAngle), m_yAngleError));
             Debug.Write(wxString::Format("CameraToMount -- cameraX=%.2f cameraY=%.2f hyp=%.2f cameraTheta=%.2f mountX=%.2f "
                                          "mountY=%.2f, mountTheta=%.2f\n",
                                          cameraVectorEndpoint.X, cameraVectorEndpoint.Y, r.hyp, r.cameraTheta,

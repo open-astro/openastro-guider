@@ -1471,3 +1471,18 @@ After `cancelling: true` the build always fails and never completes:
 build that fails for any reason leaves them loaded. With `clear_existing` they used to go at the start.
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
+
+## 2026-12-31 — Dec is square to RA in every guide step (#348)
+
+No API change. The guider turned a star offset into RA and Dec with the Dec axis the calibration
+measured, on the wrong side of square: with the axes measured 6° off square, a pure RA offset of
+10 px read 1.05 px in Dec. RA and Dec are square on the sky, so Dec is now taken exactly square to
+RA, and the measured Dec angle says only which side Dec is on.
+
+- `DECDistanceRaw`, `DECDistanceGuide` and the Dec pulse of a `GuideStep` no longer carry part of
+  the RA error, most visibly after a dither. The RA fields are unchanged.
+- A `dither` moves the lock position as before: that direction already took Dec square to RA.
+- `get_calibration_data` still returns `yAngle` as measured, and the `Alert` for axes more than
+  12.5° off square is unchanged.
+
+ARA: no code change.

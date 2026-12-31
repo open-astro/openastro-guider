@@ -356,10 +356,46 @@ TEST(GuideSignClosedLoop, StaleCalibrationAfterAFlipDrivesTheStarAway)
     }
 }
 
+TEST(GuideSignClosedLoop, CalibrationOffSquareStillGuidesEachAxisAlone)
+{
+    // #348: the axes are square, but the calibration measured Dec off square (drift or noise during
+    // the leg). A star moved along one axis gets a pulse on that axis only; it got one of up to
+    // sin(12 deg), 21%, of the RA correction in Dec.
+    for (double theta : ANGLES)
+    {
+        for (int mirrored = 0; mirrored <= 1; mirrored++)
+        {
+            for (double skew : { 6., -6., 12., -12. })
+            {
+                PlanarMount mount;
+                mount.westDeg = theta;
+                mount.decMirrored = mirrored != 0;
+                Cal cal = Calibrate(mount);
+                cal.yAngle = NormAngle(cal.yAngle + skew * DEG);
+                Guider guider(mount, cal, GuidePolicy());
+
+                SCOPED_TRACE(testing::Message() << "theta=" << theta << " mirrored=" << mirrored << " skew=" << skew);
+                mount.Pulse(Dir::West, 2000);
+                Step step = guider.GuideStep();
+                EXPECT_EQ(step.offset.raDir, Dir::East);
+                EXPECT_NEAR(step.ra.ms, 2000, 1);
+                EXPECT_LE(step.dec.ms, 1);
+
+                mount.Pulse(Dir::North, 2000);
+                step = guider.GuideStep();
+                EXPECT_LE(step.ra.ms, 1);
+                EXPECT_EQ(step.offset.decDir, Dir::South);
+                EXPECT_NEAR(step.dec.ms, 2000, 1);
+                EXPECT_LT(guider.Error(), 0.1);
+            }
+        }
+    }
+}
+
 TEST(GuideSignClosedLoop, NonOrthogonalAxesStillConverge)
 {
-    // With skewed axes the transform's projection leaves a small residual each step, which the
-    // next steps take out
+    // Dec is taken square to RA, so a mount whose Dec motion really is skewed is left with a small
+    // residual each step, which the next steps take out
     for (double theta : ANGLES)
     {
         for (int skew = -10; skew <= 10; skew += 5)
