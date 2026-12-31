@@ -340,6 +340,17 @@ set_property(TARGET test_rect_math PROPERTY FOLDER "Unit tests")
 add_test(NAME test_rect_math COMMAND test_rect_math)
 
 ############################################################################
+# test_bin_pixels  --  bin_pixels.h's software binning against a direct
+# calculation, at sizes that do and do not divide evenly (#356). Header only.
+############################################################################
+add_executable(test_bin_pixels
+  ${PHD_TESTS_DIR}/image/test_bin_pixels.cpp
+)
+target_link_libraries(test_bin_pixels PRIVATE phd_test_common)
+set_property(TARGET test_bin_pixels PROPERTY FOLDER "Unit tests")
+add_test(NAME test_bin_pixels COMMAND test_bin_pixels)
+
+############################################################################
 # test_imaging_gear  --  imaging_gear.cpp / imaging_gear_poller.cpp: the
 # imaging-train guide log lines (design/IMAGING_GEAR_LOG.md), pixel scale,
 # unknown values, Alpaca device selection, and the background poller
@@ -420,11 +431,13 @@ add_test(NAME test_alpaca_poll COMMAND test_alpaca_poll)
 
 ############################################################################
 # test_alpaca_frame  --  alpaca_frame.cpp: where the pixels of a picture an
-# Alpaca camera sent go in the frame (#347). std-only.
+# Alpaca camera sent go in the frame (#347), and the [x][y] order of a JSON
+# ImageArray (#356), read with json_parser.cpp. std-only.
 ############################################################################
 add_executable(test_alpaca_frame
   ${PHD_TESTS_DIR}/camera/test_alpaca_frame.cpp
   ${phd_src_dir}/alpaca_frame.cpp
+  ${phd_src_dir}/json_parser.cpp
 )
 target_link_libraries(test_alpaca_frame PRIVATE phd_test_common)
 set_property(TARGET test_alpaca_frame PROPERTY FOLDER "Unit tests")

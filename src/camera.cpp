@@ -39,6 +39,7 @@
 #include "camera.h"
 #include "gear_simulator.h"
 #include "alpaca_errors.h"
+#include "bin_pixels.h"
 #include "connect_retry.h"
 #include "gear_selection.h"
 #include "image_scale.h"
@@ -741,7 +742,7 @@ bool GuideCamera::Capture(GuideCamera *camera, usImage& img, const CaptureParams
             camera->DisconnectWithAlert(CAPT_FAIL_MEMORY);
             return true;
         }
-        BinPixels(binnedImage.ImageData, img.ImageData, img.Size, swBinning);
+        BinPixels(binnedImage.ImageData, img.ImageData, img.Size.x, img.Size.y, swBinning);
         img.SwapImageData(binnedImage);
         img.Size = binnedImage.Size;
         img.NPixels = binnedImage.NPixels;

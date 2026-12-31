@@ -51,7 +51,6 @@ private:
     long m_deviceNumber;
     wxSize m_maxSize;
     wxRect m_roi; // the region the camera is set to, in binned pixels; empty when it is not known (#347)
-    bool m_swapAxes;
     wxByte m_bitsPerPixel;
     wxByte m_curBin;
     double m_driverPixelSize;

@@ -337,6 +337,7 @@ set(phd2_SRC
   ${phd_src_dir}/guiding_stats.h
   ${phd_src_dir}/image_math.cpp
   ${phd_src_dir}/image_math.h
+  ${phd_src_dir}/bin_pixels.h
   ${phd_src_dir}/imagelogger.cpp
   ${phd_src_dir}/imagelogger.h
   ${phd_src_dir}/json_parser.cpp

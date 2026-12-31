@@ -1,10 +1,13 @@
 // Where the pixels of an Alpaca camera's picture go in the frame (src/alpaca_frame.cpp): the check on a picture
 // taken after the camera's region could not be set (#347), and the placement of a full frame and of a subframe.
+// And the [x][y] order of a JSON ImageArray, read with the real parser (#356).
 
 #include "alpaca_frame.h"
+#include "json_parser.h"
 
 #include <gtest/gtest.h>
 
+#include <string>
 #include <vector>
 
 using AlpacaFrame::IsWholeFrame;
@@ -67,5 +70,77 @@ TEST(AlpacaFrame, SubframeLandsInItsRegion)
             EXPECT_EQ(alone[y * 8 + x], inside ? 100 + 10 * (y - 1) + (x - 4) : 0) << x << "," << y;
             EXPECT_EQ(whole[y * 8 + x], inside ? 100 + 10 * y + x : 0) << x << "," << y;
         }
+    }
+}
+
+namespace
+{
+// The ImageArray an Alpaca server sends for a picture given by its pixel function: an array of columns
+template<typename F>
+std::string ImageArrayJson(int width, int height, F pixel)
+{
+    std::string json = "[";
+    for (int x = 0; x < width; x++)
+    {
+        json += x ? ",[" : "[";
+        for (int y = 0; y < height; y++)
+            json += (y ? "," : "") + std::to_string(pixel(x, y));
+        json += "]";
+    }
+    return json + "]";
+}
+
+int StarAt20_41(int x, int y)
+{
+    return x == 20 && y == 41 ? 40000 : 800;
+}
+} // namespace
+
+class AlpacaFrameJson : public testing::TestWithParam<std::pair<int, int>>
+{
+};
+
+TEST_P(AlpacaFrameJson, StarOffTheDiagonalStaysInPlace)
+{
+    const auto [width, height] = GetParam();
+    JsonParser parser;
+    ASSERT_TRUE(parser.Parse(ImageArrayJson(width, height, StarAt20_41)));
+
+    int w = 0, h = 0;
+    ASSERT_TRUE(AlpacaFrame::JsonImageSize(parser.Root(), &w, &h));
+    ASSERT_EQ(w, width);
+    ASSERT_EQ(h, height);
+
+    std::vector<unsigned short> frame(width * height, 0);
+    AlpacaFrame::PutJsonImage(parser.Root(), Target { frame.data(), width, 0, 0, 0, 0, width, height });
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+            ASSERT_EQ(frame[y * width + x], StarAt20_41(x, y)) << x << "," << y;
+}
+
+INSTANTIATE_TEST_SUITE_P(Shapes, AlpacaFrameJson,
+                         testing::Values(std::pair(64, 64), std::pair(48, 64),
+                                         std::pair(64, 48))); // square, portrait, landscape
+
+TEST(AlpacaFrameJsonArray, SubframeLandsInItsRegion)
+{
+    JsonParser parser;
+    ASSERT_TRUE(parser.Parse(std::string("[[1,2],[3,4],[5,6.0]]"))); // 3 columns of 2 rows
+    std::vector<unsigned short> frame(8 * 6, 0);
+    AlpacaFrame::PutJsonImage(parser.Root(), Target { frame.data(), 8, 4, 1, 4, 1, 7, 3 });
+    EXPECT_EQ(std::vector<unsigned short>(&frame[1 * 8 + 3], &frame[1 * 8 + 8]),
+              (std::vector<unsigned short> { 0, 1, 3, 5, 0 }));
+    EXPECT_EQ(std::vector<unsigned short>(&frame[2 * 8 + 3], &frame[2 * 8 + 8]),
+              (std::vector<unsigned short> { 0, 2, 4, 6, 0 }));
+}
+
+TEST(AlpacaFrameJsonArray, NotATwoDimensionalArray)
+{
+    for (const char *json : { "[]", "[1,2,3]", "[[]]" })
+    {
+        JsonParser parser;
+        ASSERT_TRUE(parser.Parse(std::string(json)));
+        int w = 0, h = 0;
+        EXPECT_FALSE(AlpacaFrame::JsonImageSize(parser.Root(), &w, &h)) << json;
     }
 }

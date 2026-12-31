@@ -101,7 +101,6 @@ CameraAlpaca::CameraAlpaca()
     Color = false;
     m_driverVersion = 1;
     m_bitsPerPixel = 0;
-    m_swapAxes = false;
     m_canAbortExposure = false;
     m_canStopExposure = false;
     m_canSetCoolerTemperature = false;
@@ -437,8 +436,6 @@ bool CameraAlpaca::Connect(const wxString& camId)
             "CameraYSize"));
     }
     m_maxSize.SetHeight(camYSize);
-
-    m_swapAxes = false;
 
     // Get MaxADU for bits per pixel
     endpoint = wxString::Format("camera/%ld/maxadu", m_deviceNumber);
@@ -1187,77 +1184,20 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
             return true;
         }
 
-        // Get image dimensions from the array structure
-        // Alpaca returns a 2D array: [[row1], [row2], ...]
-        int imageHeight = 0;
         int imageWidth = 0;
-
-        const json_value *firstRow = valueArray->first_child;
-        if (firstRow && firstRow->type == JSON_ARRAY)
-        {
-            imageHeight = 0;
-            const json_value *row = firstRow;
-            while (row)
-            {
-                imageHeight++;
-                if (imageHeight == 1)
-                {
-                    // Count elements in first row
-                    const json_value *elem = row->first_child;
-                    while (elem)
-                    {
-                        imageWidth++;
-                        elem = elem->next_sibling;
-                    }
-                }
-                row = row->next_sibling;
-            }
-        }
-
-        if (imageWidth == 0 || imageHeight == 0)
+        int imageHeight = 0;
+        if (!AlpacaFrame::JsonImageSize(valueArray, &imageWidth, &imageHeight))
         {
             Debug.Write("Alpaca Camera: Invalid image dimensions\n");
             pFrame->Alert(_("Error reading image"));
             return true;
         }
 
-        // Check for axis swapping
-        if (!takeSubframe && !m_swapAxes && imageWidth < imageHeight && m_maxSize.x > m_maxSize.y)
-        {
-            Debug.Write(wxString::Format("Alpaca camera: array axes are flipped (%dx%d) vs (%dx%d)\n", imageWidth, imageHeight,
-                                         m_maxSize.x, m_maxSize.y));
-            m_swapAxes = true;
-        }
-
-        if (m_swapAxes)
-            std::swap(imageWidth, imageHeight);
-
         AlpacaFrame::Target target;
         if (InitFrame(img, imageWidth, imageHeight, readout, &target))
             return true;
 
-        // The JSON array is indexed [outer][inner]: for row-major servers (m_swapAxes == false) outer is sensor Y and
-        // inner is sensor X; for spec-compliant Value[x][y] servers (m_swapAxes == true) outer is sensor X and inner
-        // is sensor Y, as in the ImageBytes decoder.
-        int outerIdx = 0;
-        json_for_each(outerNode, valueArray)
-        {
-            int innerIdx = 0;
-            json_for_each(elem, outerNode)
-            {
-                int value = 0;
-                if (elem->type == JSON_INT)
-                    value = elem->int_value;
-                else if (elem->type == JSON_FLOAT)
-                    value = static_cast<int>(elem->float_value);
-                if (m_swapAxes)
-                    target.Put(outerIdx, innerIdx, value);
-                else
-                    target.Put(innerIdx, outerIdx, value);
-                ++innerIdx;
-            }
-            ++outerIdx;
-        }
+        AlpacaFrame::PutJsonImage(valueArray, target);
     }
 
     m_captureFailures.OnSuccess(); // a good frame ends a run of acquisition failures

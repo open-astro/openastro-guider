@@ -9,6 +9,8 @@
 #ifndef ALPACA_FRAME_H_INCLUDED
 #define ALPACA_FRAME_H_INCLUDED
 
+struct json_value;
+
 namespace AlpacaFrame
 {
 // Whether a width x height picture is the whole frame (#347). With the full size known from an earlier frame it must
@@ -33,6 +35,15 @@ struct Target
             frame[y * frameWidth + x] = static_cast<unsigned short>(value);
     }
 };
+
+// A JSON ImageArray is an array of columns: element [x][y] is the pixel in column x and row y, whatever the shape of
+// the picture (ASCOM ICameraV3 ImageArray, #356).
+
+// The size of the picture in value, the ImageArray's Value. False when it is not a two-dimensional array or is empty.
+bool JsonImageSize(const json_value *value, int *width, int *height);
+
+// Puts the pixels of value in the frame.
+void PutJsonImage(const json_value *value, const Target& target);
 }
 
 #endif
