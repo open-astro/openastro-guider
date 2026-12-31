@@ -841,7 +841,8 @@ startup, so each start gives its own sequence.
 
 - Same distribution as before: RA, and Dec unless the dither is RA only (the request's `raOnly`,
   `set_dither_settings` `RaOnly`, or Dec guide mode Off), each uniform over [−amount, +amount],
-  `amount` being the request's `amount` times `ScaleFactor`; an RA-only dither has `dy` 0.
+  `amount` being the request's `amount` times `ScaleFactor`; an RA-only dither has `dy` 0. Since #358 the sign is turned
+  when the dither would end too far from the start.
 - A client that expected a given offset from a fresh start, as nothing should, gets a different
   one each start.
 
@@ -1525,7 +1526,16 @@ made. `GuidingDithered` `dx`/`dy`, and the guide log's `DITHER by`, are now the 
 asked for, so their sign could be wrong. The guide log's `SET LOCK POSITION, new lock pos` for a move while guiding is now
 the new position; it was the one before.
 
-ARA: no code change needed.
+Random dithers no longer add up without a limit. One that would end more than 3 x its amount (`amount` x `ScaleFactor`)
+from the start on RA or Dec is made with the opposite sign on that axis. The start is where the lock position was last set:
+at a guiding start (not with a sticky lock position, nor when `guide` calibrates first with the star of an earlier run: the
+lock position is kept then), a star selection or `set_lock_position`. Pausing, a lost star that comes back and lock shift
+do not change it. After dithers of a larger amount the next ones lead back. With the lock position within a few px of the
+search region's distance from the frame's edge, a dither that was turned back can be mirrored outward again: about 5 x the
+amount for several dithers, rarely up to 8. The size of a single dither and Spiral mode are not changed.
+
+ARA: no code change needed. The target stays within about 3 dither amounts during a guiding run, so a recentre after
+drift comes less often.
 
 ## 2026-12-31 — Guiding Assistant figures (#344, #345, #352, #354)
 

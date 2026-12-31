@@ -1220,6 +1220,7 @@ bool MyFrame::Dither(double amount, bool raOnly)
         {
             // DITHER_RANDOM; #173: its own generator, so a start does not repeat the last start's dithers
             m_ditherRandom.GetDither(amount, raOnly, &dRa, &dDec);
+            pGuider->GetDitherOffset().KeepNear(amount, &dRa, &dDec); // #358
         }
 
         Debug.Write(wxString::Format("dither: size=%.2f, dRA=%.2f dDec=%.2f\n", amount, dRa, dDec));

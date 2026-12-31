@@ -283,6 +283,7 @@ bool Guider::SetLockPosition(const PHD_Point& position)
         }
 
         m_lockPosition.SetXY(x, y);
+        m_ditherOffset.Reset(); // MoveLockPosition puts it back
 
         if (moved && m_state == STATE_GUIDING)
             GuideLog.NotifySetLockPosition(this); // writes the lock position, so after it is set (#358)
@@ -349,11 +350,14 @@ bool Guider::MoveLockPosition(const PHD_Point& mountDeltaArg, PHD_Point *applied
         PHD_Point cameraDelta(choice.camera.x, choice.camera.y), mountDelta(choice.mount.x, choice.mount.y);
 
         PHD_Point newLockPosition = m_lockPosition + cameraDelta;
+        DitherOffset ditherOffset = m_ditherOffset;
         if (SetLockPosition(newLockPosition))
         {
             throw ERROR_INFO("SetLockPosition failed");
         }
         *applied = mountDelta;
+        ditherOffset.Add(mountDelta.X, mountDelta.Y);
+        m_ditherOffset = ditherOffset;
 
         // update average distance right away so GetCurrentDistance reflects the increased distance from the dither
         double dist = cameraDelta.Distance(), distRA = fabs(mountDelta.X);

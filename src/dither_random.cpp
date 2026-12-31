@@ -8,6 +8,7 @@
 #include "dither_random.h"
 
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <iterator>
 
@@ -45,4 +46,23 @@ void DitherRandom::GetDither(double amount, bool raOnly, double *dRa, double *dD
 {
     *dRa = amount * Unit();
     *dDec = raOnly ? 0.0 : amount * Unit();
+}
+
+void DitherOffset::Add(double dRa, double dDec)
+{
+    m_ra += dRa;
+    m_dec += dDec;
+}
+
+void DitherOffset::KeepNear(double amount, double *dRa, double *dDec) const
+{
+    auto keep = [limit = MAX_AMOUNTS * std::fabs(amount)](double offset, double *step)
+    {
+        double const end = std::fabs(offset + *step);
+        // already outside, after a larger amount or a mirrored dither: only a step that leads further away is turned
+        if (end > limit && end > std::fabs(offset))
+            *step = -*step;
+    };
+    keep(m_ra, dRa);
+    keep(m_dec, dDec);
 }

@@ -42,6 +42,7 @@
 
 #include "guider_state.h" // enum GUIDER_STATE
 #include "guide_distance_tracker.h"
+#include "dither_random.h"
 
 #include <atomic>
 
@@ -105,6 +106,7 @@ class Guider
 {
     PauseType m_paused;
     ShiftPoint m_lockPosition;
+    DitherOffset m_ditherOffset; // of the lock position, from where SetLockPosition set it (#358)
     PHD_Point m_ditherRecenterStep;
     wxPoint m_ditherRecenterDir;
     PHD_Point m_ditherRecenterRemaining;
@@ -158,6 +160,7 @@ public:
 
     // applied gets the move that was made, in RA/Dec px: near the frame's edge mountDelta is mirrored (#358)
     bool MoveLockPosition(const PHD_Point& mountDelta, PHD_Point *applied);
+    const DitherOffset& GetDitherOffset() const { return m_ditherOffset; }
     virtual bool SetLockPosition(const PHD_Point& position);
     bool SetLockPosToStarAtPosition(const PHD_Point& starPositionHint);
     bool ShiftLockPosition();
