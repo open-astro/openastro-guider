@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- A Dec backlash measurement that its own trial pulse does not confirm, or that is too uncertain to use, is now reported as `backlash_result` `aborted`, with no value and no recommended compensation. Until now it was reported as valid (#350).
+- The guide log's rotator position is the rotator's mechanical angle when its driver has one (#346).
+
+### Fixed
+- A rotator sync no longer turns the guide calibration (#346). The guider follows the rotator's mechanical angle, and the sky angle only when the driver has no mechanical one. A calibration saved by an older version is made again once, at the next guide start with the rotator connected. With the rotator driver's own Reverse on, a real turn makes a new calibration, because drivers differ in what Reverse does to the mechanical angle. A rotator that does not answer no longer turns the calibration; an alert says so.
+- With subframes on, guiding recovers after a lost star (#347). The guider did not tell an Alpaca camera to go back to the full frame, so the camera kept sending a tiny corner of the picture until it was reconnected. The full frame is now requested whenever the camera may have another region set, also after connecting.
+- RA error no longer leaks into Dec when a calibration measured the axes off square (#348). The guider corrected for the measured angle in the wrong direction: with the axes measured 6° off, a pure RA offset of 10 px read 1.05 px in Dec, most visible on dithers and gusts. Dec is now taken exactly square to RA; the measured angle is still reported and still checked after a calibration.
+- Calibration no longer counts star drift as mount movement (#349). The RA angle and rate come from a fit over the West and East legs, and the drift is taken out of the Dec result. A leg that loses more than 10 frames is measured again, once, and a guide pulse the mount refuses is sent again; 10 failures in a row end the calibration with "the mount's guide pulses keep failing".
+- The Dec backlash measurement no longer reads too low (#350): it gave 75 ms for a true 300 ms and 1624 ms for 2000 ms. It now uses the full North step and waits for three steady South steps, and its stated uncertainty is realistic.
+- The defect map keeps all hot and cold pixels of the same brightness, and no longer takes noise for defects (#351). Only the first pixel of each brightness was kept, so many hot pixels were missing. A pixel now also has to stand out from the dark's noise, whatever the aggressiveness. **If you use a defect map, build it again**: `rebuild_defect_map` does it from the darks you already have. Dark libraries are not affected.
+- Software binning 2x and 4x is right for picture sizes that do not divide evenly (#356). Rows slid by a pixel, and memory past the picture was read and written.
+- JSON pictures from square and portrait Alpaca cameras are no longer turned (#356). Cameras that send ImageBytes, such as through AlpacaBridge, were not affected.
+- A calibration made above Dec 60° is corrected for the declination it is used at, up to Dec 85° (#357). Calibrated at 70° and guiding at the equator, RA pulses were 2.9 times too long. The alert that asks for a new calibration stays, and says when the RA rate was adjusted.
+- A rotator turn adjusts the calibration the right way when the guide view is not mirrored, such as a second guide chip with no prism (#357). "Rotator reversed" set in an older version keeps working as it did until you change it. **If your rotator counts backwards and your guide view is not mirrored, turn "rotator reversed" on and calibrate again.**
+- The sidereal rate is 15.041"/s everywhere it is used to read a mount's guide speed; it was 14.96"/s (#357). A guide speed down to 0.09x sidereal is accepted as valid (it was 0.1x), so a mount that reports 0.1x as 1.5"/s still is.
+
 ## [3.2.0] - 2026-12-29
 
 ### Added
