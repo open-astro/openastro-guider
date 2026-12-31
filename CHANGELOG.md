@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A Guiding Assistant run that lost the star for about a minute no longer freezes the guider (#344). In a run of over 144 s the min-move estimate uses overlapping 2-minute windows, and the next window started at the last sample at or before its target time. With no sample in that minute it was the sample before the gap, where the window had started already, so the search ran for ever in the main event loop and no RPC was answered until the daemon was killed. Ara's Guiding step runs 600 s, so one cloud was enough; a step of the system clock of 60 s or more did the same. A window now always starts later than the last one and ends at a gap of over 30 s instead of spanning it; when the gaps leave no stretch of 1.6 minutes, the longest one gives the estimate. The samples are timed with the run's monotonic timer, not with whole seconds of the wall clock, and neither with `GuideStepInfo::time`, a `wxStopWatch` that reads the wall clock too. PHD2 has the same bug. New tests in `test_guiding_assistant_math`, and a scenario in the faults lane of the daemon e2e run that loses the star for 90 s.
+
 ## [3.2.0] - 2026-12-29
 
 ### Added

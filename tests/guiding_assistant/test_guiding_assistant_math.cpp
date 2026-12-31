@@ -20,15 +20,13 @@ using namespace ga_math;
 namespace
 {
 
-// One sample every `cadence` seconds, wall clock advancing in whole seconds
-// like wxGetCurrentTime() does in the app.
+// One sample every `cadence` seconds.
 Sample MakeSample(int i, double cadence, double ra, double dec, double snr = 20.0, double mass = 1000.0)
 {
     Sample s;
     s.ra = ra;
     s.dec = dec;
     s.time = i * cadence;
-    s.wallSecs = 1000 + (long) std::floor(i * cadence);
     s.snr = snr;
     s.mass = mass;
     return s;
@@ -69,12 +67,26 @@ TEST(GuidingAssistantAccumulator, CountsSamplesAndAveragesSnrAndMass)
 
 TEST(GuidingAssistantAccumulator, LinearDecDriftIsRecoveredInPxPerMinute)
 {
-    // dec drifts 0.5 px/min = 1/120 px/s; the dialog fits dec against the
-    // integer wall-clock seconds and scales the slope by 60.
+    // dec drifts 0.5 px/min = 1/120 px/s; the fit's slope is per second,
+    // scaled by 60.
     Accumulator acc;
     acc.Reset(2.0);
     for (int i = 0; i < 60; i++)
         acc.AddSample(MakeSample(i, 2.0, 0.0, (i * 2.0) / 120.0));
+    EXPECT_NEAR(acc.DecDriftPxPerMin(), 0.5, 1e-9);
+}
+
+TEST(GuidingAssistantAccumulator, DecDriftUsesTheExactSampleTimes)
+{
+    // Sub-second cadence from an arbitrary zero: whole-second times would put several samples on one time (#345)
+    Accumulator acc;
+    acc.Reset(0.5);
+    for (int i = 0; i < 10; i++)
+    {
+        Sample s = MakeSample(i, 0.7, 0.0, i * 0.7 / 120.0);
+        s.time += 86400.25;
+        acc.AddSample(s);
+    }
     EXPECT_NEAR(acc.DecDriftPxPerMin(), 0.5, 1e-9);
 }
 
@@ -258,6 +270,93 @@ TEST(GuidingAssistantMinMove, LongRunRemovesDriftUsingSlidingWindows)
     EXPECT_TRUE(r.seeingBased);
     EXPECT_LT(r.seeingEstimatePx, 0.25);
     EXPECT_NEAR(r.dec, 0.35, 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// #344: a gap in the samples (a lost star) or a step of their clock. The next
+// 2-minute window used to start at the last sample at or before its target
+// time; with no sample in that minute it was the sample before the gap, where
+// the window had started already, and the search never ended.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+// Jitter on Dec every `cadence` s for `seconds`, without the samples in [gapStart, gapStart + gapSecs)
+AxisStats GappedDecAxis(double seconds, double cadence, double gapStart, double gapSecs, double amplitude = 0.2)
+{
+    AxisStats s;
+    int i = 0;
+    for (double t = 0.; t <= seconds; t += cadence, i++)
+        if (t < gapStart || t >= gapStart + gapSecs)
+            s.AddGuideInfo(t, Jitter(i, amplitude), 0);
+    return s;
+}
+} // namespace
+
+TEST(GuidingAssistantMinMoveGaps, EndsForEveryGapLengthAndPlace)
+{
+    for (double seconds : { 150., 300., 600. })
+        for (double gapSecs = 30.; gapSecs <= 130.; gapSecs += 5.)
+            for (double gapStart = 0.; gapStart < seconds; gapStart += 3.7)
+            {
+                AxisStats dec = GappedDecAxis(seconds, 1.5, gapStart, gapSecs);
+                if (dec.GetCount() < 10)
+                    continue;
+                MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+                ASSERT_TRUE(r.seeingBased) << seconds << " s, gap of " << gapSecs << " s at " << gapStart;
+                ASSERT_NEAR(r.seeingEstimatePx, 0.2, 0.03) << seconds << " s, gap of " << gapSecs << " s at " << gapStart;
+            }
+}
+
+TEST(GuidingAssistantMinMoveGaps, EndsForAClockStepEitherWay)
+{
+    for (double step : { -600., -90., -60., -5., 5., 60., 90., 600. })
+        for (int at = 1; at < 300; at += 7)
+        {
+            AxisStats dec;
+            for (int i = 0; i < 300; i++)
+                dec.AddGuideInfo(2. * i + (i >= at ? step : 0.), Jitter(i, 0.2), 0);
+            MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+            ASSERT_TRUE(r.seeingBased) << "step of " << step << " s at sample " << at;
+            ASSERT_NEAR(r.seeingEstimatePx, 0.2, 0.03) << "step of " << step << " s at sample " << at;
+        }
+}
+
+TEST(GuidingAssistantMinMoveGaps, AWindowDoesNotSpanALongGap)
+{
+    // The star comes back 5 px away after 40 s (a cloud, and unguided drift): a window across the gap reads the
+    // jump as scatter, so no estimate may come from one. No stretch here is 96 s long, so each window that a
+    // longer rule would accept crosses a gap: the longest stretch gives the answer.
+    AxisStats dec;
+    int i = 0;
+    for (int stretch = 0; stretch < 4; stretch++)
+        for (int t = 0; t <= 80; t += 2, i++)
+            dec.AddGuideInfo(120. * stretch + t, 5. * stretch + Jitter(i, 0.2), 0);
+    MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+    EXPECT_TRUE(r.seeingBased);
+    EXPECT_NEAR(r.seeingEstimatePx, 0.2, 0.01);
+}
+
+TEST(GuidingAssistantMinMoveGaps, AShortRunDoesNotSpanALongGapEither)
+{
+    AxisStats dec;
+    int i = 0;
+    for (int t = 0; t <= 60; t += 2, i++)
+        dec.AddGuideInfo(t, Jitter(i, 0.2), 0);
+    for (int t = 100; t <= 120; t += 2, i++)
+        dec.AddGuideInfo(t, 5. + Jitter(i, 0.2), 0);
+    MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+    EXPECT_TRUE(r.seeingBased);
+    EXPECT_NEAR(r.seeingEstimatePx, 0.2, 0.01);
+}
+
+TEST(GuidingAssistantMinMoveGaps, AShortGapStaysInsideItsWindow)
+{
+    // a few lost frames: the same estimate as without them
+    MinMoveRecs whole = ComputeMinMoveRecs(GappedDecAxis(600., 2., 0., 0.), Inputs());
+    MinMoveRecs gapped = ComputeMinMoveRecs(GappedDecAxis(600., 2., 200., 10.), Inputs());
+    EXPECT_NEAR(gapped.seeingEstimatePx, whole.seeingEstimatePx, 0.01);
+    EXPECT_DOUBLE_EQ(gapped.dec, whole.dec);
 }
 
 // ---------------------------------------------------------------------------
@@ -598,20 +697,19 @@ TEST(GuidingAssistantApply, FailureMessageNamesFailedItemAndWhatWasAlreadySaved)
 }
 
 // ---------------------------------------------------------------------------
-// Non-finite guards: the drift fit runs against whole-second wall-clock
-// timestamps, so sub-second guide cadence gives several samples with the same
-// time and, until the clock ticks, a 0/0 fit. Nothing may come out as NaN/inf
-// (it would be written into the JSON status and events).
+// Non-finite guards: samples that all share one time give a 0/0 drift fit.
+// Nothing may come out as NaN/inf (it would be written into the JSON status
+// and events).
 // ---------------------------------------------------------------------------
 
-TEST(GuidingAssistantFinite, DecDriftIsZeroWhileAllSamplesShareOneSecond)
+TEST(GuidingAssistantFinite, DecDriftIsZeroWhileAllSamplesShareOneTime)
 {
     Accumulator acc;
     acc.Reset(0.5);
     for (int i = 0; i < 3; i++)
     {
         Sample s = MakeSample(i, 0.25, 0.1 * i, 0.2 * i);
-        s.wallSecs = 1000; // all inside the same wall-clock second
+        s.time = 7.0;
         acc.AddSample(s);
     }
     ASSERT_EQ(acc.Count(), 3u);

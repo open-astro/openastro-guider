@@ -120,7 +120,7 @@ running").
   (`id` ∈ `Exp`, `Bin`, `Cal`, `Star`, `PA`, `StarHFD`, `RAMinMove`, `DecMinMove`, `BLT`, `DecAlgo`).
 - `error` (when `failed`): e.g. `guiding stopped`, `guiding did not start`, `stopped before enough samples were collected`.
 - Numbers are always finite: a value that is undefined reads 0 (e.g. `dec_drift_px_min` / `polar_align_error_arcmin`
-  until the samples span two wall-clock seconds — the drift fit uses whole-second timestamps, as in the dialog).
+  until there are two samples at different times). The drift fit uses a monotonic clock, so a step of the system clock does not change it.
   Once the run has ended, `pixel_scale` and the polar-alignment fields are the values the results were computed
   with, not re-read from the current gear. `ra_drift_px_min` uses the exact elapsed time; the RA drift rate in the
   guide log and GA history uses whole seconds, as the dialog always has.

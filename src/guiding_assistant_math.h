@@ -62,8 +62,7 @@ struct Sample
 {
     double ra = 0.; // RA-axis star offset, px
     double dec = 0.; // Dec-axis star offset, px
-    double time = 0.; // guide-step timestamp, seconds (GuideStepInfo::time)
-    long wallSecs = 0; // whole-second wall clock (wxGetCurrentTime()); the drift fits run against it
+    double time = 0.; // seconds on a monotonic clock, from any zero; the drift fits and the rates run against it
     double snr = 0.;
     double mass = 0.;
 };
@@ -88,7 +87,7 @@ public:
     double RaPeakToPeak() const; // of the low-pass-filtered RA
     double RaDriftPxPerMin(double elapsedSecs) const; // net RA displacement rate
     double MaxRaRatePxPerSec() const; // fastest low-pass-filtered RA rate
-    double DecDriftPxPerMin() const; // linear-fit Dec drift, 0 until the samples span 2 wall-clock seconds
+    double DecDriftPxPerMin() const; // linear-fit Dec drift, 0 until the samples span some time
     double AvgSnr() const;
     double AvgMass() const;
     const AxisStats& DecAxis() const { return m_decAxisStats; }
@@ -103,7 +102,7 @@ private:
     HighPassFilter m_raHPF;
     LowPassFilter m_raLPF;
     HighPassFilter m_decHPF;
-    long m_axisTimebase;
+    double m_startTime;
     double m_startRa;
     double m_lastRa;
     double m_lastTime;
@@ -134,7 +133,8 @@ struct MinMoveRecs
 };
 
 // Seeing-based min-move from the drift-corrected Dec scatter; long runs use
-// the quietest overlapping 2-minute window.
+// the quietest overlapping 2-minute window. A window does not span a gap of
+// over 30 s in the samples.
 MinMoveRecs ComputeMinMoveRecs(const AxisStats& decAxis, const MinMoveInputs& in);
 
 struct ExposureRange

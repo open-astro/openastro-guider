@@ -64,7 +64,7 @@ void Accumulator::Reset(double exposureSecs)
     m_raHPF = HighPassFilter(hp_cutoff, exposureSecs);
     m_raLPF = LowPassFilter(lp_cutoff, exposureSecs);
     m_decHPF = HighPassFilter(hp_cutoff, exposureSecs);
-    m_axisTimebase = 0;
+    m_startTime = 0.0;
     m_startRa = m_lastRa = 0.0;
     m_lastTime = 0.0;
     m_maxRateRA = 0.0;
@@ -81,9 +81,9 @@ void Accumulator::AddSample(const Sample& s)
     m_lpfRAStats.AddValue(newRAlpf);
     m_hpfDecStats.AddValue(m_decHPF.AddValue(s.dec));
     if (m_decAxisStats.GetCount() == 0)
-        m_axisTimebase = s.wallSecs;
-    m_decAxisStats.AddGuideInfo(s.wallSecs - m_axisTimebase, s.dec, 0);
-    m_raAxisStats.AddGuideInfo(s.wallSecs - m_axisTimebase, s.ra, 0);
+        m_startTime = s.time;
+    m_decAxisStats.AddGuideInfo(s.time - m_startTime, s.dec, 0);
+    m_raAxisStats.AddGuideInfo(s.time - m_startTime, s.ra, 0);
 
     // Maximum interval RA movement rate, using the low-pass-filtered data
     if (m_lpfRAStats.GetCount() == 1)
@@ -162,8 +162,7 @@ double Accumulator::DecDriftPxPerMin() const
 {
     if (m_decAxisStats.GetCount() < 2)
         return 0.0;
-    // The fit runs against whole-second timestamps (as it always has in the dialog), so with sub-second guide
-    // cadence the first samples share one time value and the fit is 0/0 until the clock ticks over
+    // Samples that all share one time give a 0/0 fit
     double slope, intcpt;
     m_decAxisStats.GetLinearFitResults(&slope, &intcpt);
     return FiniteOrZero(60.0 * slope);
@@ -187,71 +186,99 @@ double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale, bool decKn
     return FiniteOrZero(3.8197 * fabs(decDriftPxPerMin) * pxScale / cosdec);
 }
 
+// The scatter of the samples in one window: about their linear fit, or about their mean when that is smaller. With
+// little drift against the random movements the drift correction is irrelevant and can degrade the result.
+static double WindowScatter(const AxisStats& window)
+{
+    double slope;
+    double intcpt;
+    double correctedRMS;
+    double simpleSigma = window.GetSigma();
+    window.GetLinearFitResults(&slope, &intcpt, &correctedRMS);
+    return correctedRMS < simpleSigma ? correctedRMS : simpleSigma;
+}
+
+// The smallest Dec scatter of the run's overlapping 2-minute windows, false without 2 samples in a row. A run of up to
+// 2.4 minutes is one window. A window ends at a gap in the samples (the star was lost), and one of less than 1.6
+// minutes is left out, unless there is no longer one: then the longest gives the answer.
+static bool QuietestScatter(const AxisStats& decAxis, double *best)
+{
+    const double MEASUREMENT_WINDOW_SIZE = 120.; // seconds
+    const double WINDOW_ADJUSTMENT = MEASUREMENT_WINDOW_SIZE / 2.;
+    const double MAX_SAMPLE_GAP = 30.; // seconds
+
+    unsigned int const count = decAxis.GetCount();
+    bool const longRun =
+        count > 1 && decAxis.GetLastEntry().DeltaTime - decAxis.GetEntry(0).DeltaTime > 1.2 * MEASUREMENT_WINDOW_SIZE;
+
+    bool found = false; // a window of at least 1.6 minutes
+    double longestSpan = -1.;
+    double longestScatter = 0.;
+
+    unsigned int start = 0;
+    while (start < count)
+    {
+        AxisStats window;
+        double const tStart = decAxis.GetEntry(start).DeltaTime;
+        unsigned int end = start; // the window's last sample
+        double tEnd = tStart;
+        window.AddGuideInfo(tStart, decAxis.GetEntry(start).StarPos, 0);
+        bool full = false;
+        while (!full && end + 1 < count)
+        {
+            StarDisplacement const next = decAxis.GetEntry(end + 1);
+            double const step = next.DeltaTime - tEnd;
+            if (step > MAX_SAMPLE_GAP || step < 0.)
+                break;
+            window.AddGuideInfo(next.DeltaTime, next.StarPos, 0);
+            tEnd = next.DeltaTime;
+            ++end;
+            full = longRun && tEnd - tStart >= MEASUREMENT_WINDOW_SIZE;
+        }
+
+        if (window.GetCount() > 1)
+        {
+            double const span = tEnd - tStart;
+            double const scatter = WindowScatter(window);
+            if (longRun && span >= 0.8 * MEASUREMENT_WINDOW_SIZE)
+            {
+                *best = found ? std::min(*best, scatter) : scatter;
+                found = true;
+            }
+            if (span > longestSpan)
+            {
+                longestSpan = span;
+                longestScatter = scatter;
+            }
+        }
+
+        if (full)
+        {
+            // The windows overlap by a minute. The next one starts at the first sample inside that minute, always
+            // later than this one did: a window that starts where the last one started never ends (#344)
+            do
+                ++start;
+            while (decAxis.GetEntry(start).DeltaTime <= tEnd - WINDOW_ADJUSTMENT);
+        }
+        else
+            start = end + 1; // after the gap, or the end of the run
+    }
+
+    if (!found && longestSpan >= 0.)
+    {
+        *best = longestScatter;
+        found = true;
+    }
+    return found;
+}
+
 MinMoveRecs ComputeMinMoveRecs(const AxisStats& decAxis, const MinMoveInputs& in)
 {
-    AxisStats decVals;
     double bestEstimate = 1000;
-    double slope = 0;
-    double intcpt = 0;
-    double correctedRMS;
-    const int MEASUREMENT_WINDOW_SIZE = 120; // seconds
-    const int WINDOW_ADJUSTMENT = MEASUREMENT_WINDOW_SIZE / 2;
-
-    int lastInx = (int) decAxis.GetCount() - 1;
-    double tStart = decAxis.GetEntry(0).DeltaTime;
     double multiplier_dec = (in.pxScale < 1.5) ? 1.28 : 1.65; // 20% or 10% activity target based on normal distribution
     double minMoveFloor = 0.1;
 
-    if (decAxis.GetLastEntry().DeltaTime - tStart > 1.2 * MEASUREMENT_WINDOW_SIZE) // Long GA run, more than 2.4 minutes
-    {
-        bool done = false;
-        int inx = 0;
-        while (!done)
-        {
-            StarDisplacement val = decAxis.GetEntry(inx);
-            decVals.AddGuideInfo(val.DeltaTime, val.StarPos, 0);
-            // Compute the minimum sigma for sliding, overlapping 2-min elapsed time intervals. Include the final interval if
-            // it's >= 1.6 minutes
-            if (val.DeltaTime - tStart >= MEASUREMENT_WINDOW_SIZE ||
-                (inx == lastInx && val.DeltaTime - tStart >= 0.8 * MEASUREMENT_WINDOW_SIZE))
-            {
-                if (decVals.GetCount() > 1)
-                {
-                    double simpleSigma = decVals.GetSigma();
-                    decVals.GetLinearFitResults(&slope, &intcpt, &correctedRMS);
-                    // If there is little drift relative to the random movements, the drift-correction is irrelevant and can
-                    // actually degrade the result.  So don't use the drift-corrected RMS unless it's smaller than the simple
-                    // sigma
-                    if (correctedRMS < simpleSigma)
-                        bestEstimate = std::min(bestEstimate, correctedRMS); // Keep track of the smallest value seen
-                    else
-                        bestEstimate = std::min(bestEstimate, simpleSigma);
-                }
-                // Move the start of the next window earlier by 1 minute
-                double targetTime = val.DeltaTime - WINDOW_ADJUSTMENT;
-                while (decAxis.GetEntry(inx).DeltaTime > targetTime)
-                    inx--;
-                tStart = decAxis.GetEntry(inx).DeltaTime;
-
-                decVals.ClearAll();
-            }
-            else
-            {
-                inx++;
-            }
-            done = (inx > lastInx);
-        }
-    }
-    else // Normal GA run of <= 2.4 minutes, just use the entire interval for stats
-    {
-        if (decAxis.GetCount() > 1)
-        {
-            double simpleSigma = decAxis.GetSigma();
-            decAxis.GetLinearFitResults(&slope, &intcpt, &correctedRMS);
-            // Don't use the drift-corrected RMS unless it's smaller than the simple sigma (see above)
-            bestEstimate = correctedRMS < simpleSigma ? correctedRMS : simpleSigma;
-        }
-    }
+    QuietestScatter(decAxis, &bestEstimate);
 
     if (in.multiStar)
     {
