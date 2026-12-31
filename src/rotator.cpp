@@ -117,8 +117,10 @@ Rotator *Rotator::Factory(const wxString& choice)
 
 Rotator::Rotator() : m_connected(false)
 {
-    m_isReversed = pConfig->Profile.GetBoolean("/rotator/isReversed", false);
-    Debug.Write(wxString::Format("Rotator:ctor: isReversed = %d\n", m_isReversed));
+    m_direction = RotatorDirection::FromProfile(pConfig->Profile.GetBoolean("/rotator/isReversed", false),
+                                                pConfig->Profile.GetBoolean("/rotator/isReversedSetWithView", false));
+    Debug.Write(
+        wxString::Format("Rotator:ctor: isReversed = %d, direction by hand = %d\n", m_direction.reversed, m_direction.byHand));
 }
 
 Rotator::~Rotator() { }
@@ -142,7 +144,11 @@ bool Rotator::IsConnected() const
 
 void Rotator::SetReversed(bool val)
 {
-    m_isReversed = val;
-    pConfig->Profile.SetBoolean("/rotator/isReversed", val);
-    Debug.Write(wxString::Format("Rotator:SetReversed: isReversed = %d\n", m_isReversed));
+    if (m_direction.Set(val))
+    {
+        pConfig->Profile.SetBoolean("/rotator/isReversed", val);
+        pConfig->Profile.SetBoolean("/rotator/isReversedSetWithView", true);
+    }
+    Debug.Write(wxString::Format("Rotator:SetReversed: isReversed = %d, direction by hand = %d\n", m_direction.reversed,
+                                 m_direction.byHand));
 }

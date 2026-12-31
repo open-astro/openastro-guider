@@ -54,6 +54,19 @@ bool RotatorAngle::Known() const
     return degrees != ROTATOR_POSITION_UNKNOWN && std::fabs(degrees) != -ROTATOR_POSITION_ERROR;
 }
 
+RotatorDirection RotatorDirection::FromProfile(bool reversed, bool setWithView)
+{
+    return { reversed, reversed && !setWithView };
+}
+
+bool RotatorDirection::Set(bool val)
+{
+    if (val == reversed)
+        return false;
+    *this = { val, false };
+    return true;
+}
+
 RotatorAngle ReadRotatorAngle(RotatorProperties& rotator)
 {
     const RotatorAngle failed { ROTATOR_POSITION_ERROR, RotatorAngleKind::Sky };

@@ -118,6 +118,31 @@ namespace
         return now.kind == RotatorAngleKind::MechanicalReversed ? RotatorAction::TurnUnknown : RotatorAction::Rotate;
     }
 
+    // What a rotator move is multiplied by before it is taken off the calibration's angles (#357): +1 when the
+    // guide view is mirrored, -1 when it is not.
+    //
+    // A rotator angle grows from sky North towards East, so a move of da turns the camera by da that way, and the
+    // sky's directions turn by da the other way in the image. In pixel angles (x right, y down) East is at North + 90
+    // deg in a mirrored view and at North - 90 deg in an unmirrored one: the angles change by -da or by +da.
+    //
+    // Which of the two it is comes from the calibration. An even RA parity puts xAngle at East, an odd one at West; an
+    // even Dec parity puts yAngle at South, an odd one at North. With equal parities xAngle - yAngle is then the
+    // angle from North to East or + 180, +-180 of YAngleError in a mirrored view and 0 in an unmirrored one; with
+    // different parities it is the other way round. The pier side takes no part: a meridian flip turns the camera
+    // by 180 deg, which mirrors nothing, and what it does to the Dec motor changes the Dec parity and YAngleError
+    // together (FlipCalibrationData).
+    //
+    // A parity is unknown when the mount does not report its position (or with no Dec guiding). Then the view is
+    // taken as mirrored, as an off-axis guider's one prism makes it and as every version before did.
+    double RotatorTurnSign(const CalibrationRecord& cal)
+    {
+        if (cal.raGuideParity == GUIDE_PARITY_UNKNOWN || cal.decGuideParity == GUIDE_PARITY_UNKNOWN)
+            return 1.;
+        bool decAxisMirrored = calibration_transform::DecMirrored(calibration_transform::YAngleError(cal.xAngle, cal.yAngle));
+        bool viewMirrored = decAxisMirrored == (cal.raGuideParity == cal.decGuideParity);
+        return viewMirrored ? 1. : -1.;
+    }
+
 } // namespace
 
 bool GuideSpeedsChanged(double calRa, double calDec, double curRa, double curDec)
@@ -206,7 +231,7 @@ PointingPlan PlanPointing(const PointingInput& in)
 }
 
 PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclination, const RotatorAngle& newRotatorAngle,
-                              bool decCompEnabled, double decCompLimit)
+                              bool rotatorDirectionByHand, bool decCompEnabled, double decCompLimit)
 {
     PointingFinish f;
 
@@ -214,7 +239,7 @@ PointingFinish FinishPointing(const CalibrationRecord& cal, double newDeclinatio
     if (f.rotator == RotatorAction::Rotate)
     {
         f.rotatorDeltaDeg = RotatorMoveDeg(cal.rotatorAngle, newRotatorAngle);
-        double da = Radians(f.rotatorDeltaDeg);
+        double da = Radians(f.rotatorDeltaDeg) * (rotatorDirectionByHand ? 1. : RotatorTurnSign(cal));
         f.xAngle = NormAngle(cal.xAngle - da);
         f.yAngle = NormAngle(cal.yAngle - da);
     }
@@ -274,7 +299,8 @@ PointingResult AdjustForPointing(const PointingInput& in, bool calibratedAtFlip)
         r.flipped = true;
     }
 
-    r.finish = FinishPointing(r.cal, in.newDeclination, in.newRotatorAngle, in.decCompEnabled, in.decCompLimit);
+    r.finish = FinishPointing(r.cal, in.newDeclination, in.newRotatorAngle, in.rotatorDirectionByHand, in.decCompEnabled,
+                              in.decCompLimit);
 
     switch (r.finish.rotator)
     {

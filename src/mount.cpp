@@ -1002,6 +1002,7 @@ void Mount::AdjustCalibrationForScopePointing()
     in.newDeclination = newDeclination;
     in.newPierSide = newPierSide;
     in.newRotatorAngle = newRotatorAngle;
+    in.rotatorDirectionByHand = Rotator::DirectionByHand();
     in.binning = binning;
 
     // See if the user has changed mount guide speeds after the last calibration.  If so, raise an alert that can't be avoided
@@ -1090,8 +1091,9 @@ void Mount::AdjustCalibrationForScopePointing()
         FlipCalibration();
     }
 
-    calibration_adjust::PointingFinish finish = calibration_adjust::FinishPointing(
-        ToRecord(m_cal), newDeclination, newRotatorAngle, DecCompensationEnabled(), Scope::DEC_COMP_LIMIT);
+    calibration_adjust::PointingFinish finish =
+        calibration_adjust::FinishPointing(ToRecord(m_cal), newDeclination, newRotatorAngle, in.rotatorDirectionByHand,
+                                           DecCompensationEnabled(), Scope::DEC_COMP_LIMIT);
 
     switch (finish.rotator)
     {

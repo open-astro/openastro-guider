@@ -69,8 +69,60 @@ CalibrationRecord CalibratedAt(const RotatorAngle& angle)
 
 PointingFinish GuideWith(const CalibrationRecord& cal, const RotatorAngle& angle)
 {
-    return FinishPointing(cal, calibration_codec::UNKNOWN_DEC, angle, true, 1.);
+    return FinishPointing(cal, calibration_codec::UNKNOWN_DEC, angle, false, true, 1.);
 }
+
+// A camera on the sky, from first principles: where its x axis points (from North towards East), and whether the view is
+// mirrored. Unmirrored, x right and y down, with North up and East left: y is 90 deg from x towards North from
+// East. Then a calibration on it, as calibration_run measures one.
+struct SkyCamera
+{
+    double xAxisDeg;
+    bool mirrored;
+
+    // the pixel angle (atan2(y, x), radians) of a sky direction, deg from North towards East
+    double PixelAngle(double skyDeg) const
+    {
+        double yAxisDeg = mirrored ? xAxisDeg + 90. : xAxisDeg - 90.;
+        auto along = [skyDeg](double axisDeg) { return std::cos((skyDeg - axisDeg) * M_PI / 180.); };
+        return std::atan2(along(yAxisDeg), along(xAxisDeg));
+    }
+
+    CalibrationRecord Calibrate(int raParity, int decParity, int pierSide) const
+    {
+        // A guide pulse West moves the scope West when the RA parity is even, and the star the other way in the image:
+        // xAngle is the opposite of the star's motion on it, yAngle the star's motion on a North pulse.
+        const double NORTH = 0., EAST = 90., SOUTH = 180., WEST = 270.;
+        bool scopeWest = raParity == calibration_codec::GUIDE_PARITY_EVEN;
+        bool scopeNorth = decParity == calibration_codec::GUIDE_PARITY_EVEN;
+        CalibrationRecord cal = CalibratedAt({ 100., RotatorAngleKind::Mechanical });
+        cal.xAngle = PixelAngle(scopeWest ? WEST : EAST);
+        cal.yAngle = PixelAngle(scopeNorth ? SOUTH : NORTH);
+        cal.raGuideParity = raParity;
+        cal.decGuideParity = decParity;
+        cal.pierSide = pierSide;
+        return cal;
+    }
+};
+
+double AngleError(double a, double b)
+{
+    return std::fabs(std::remainder(a - b, 2. * M_PI));
+}
+
+// Guiding after the rotator, and so the camera, turned by turnDeg
+PointingInput Turned(const CalibrationRecord& cal, double turnDeg)
+{
+    PointingInput in;
+    in.cal = cal;
+    in.newPierSide = cal.pierSide;
+    in.newRotatorAngle = { cal.rotatorAngle.degrees + turnDeg, RotatorAngleKind::Mechanical };
+    in.cameraPixelSize = in.profilePixelSize = 3.75;
+    return in;
+}
+
+const int PARITIES[] = { calibration_codec::GUIDE_PARITY_EVEN, calibration_codec::GUIDE_PARITY_ODD };
+const int SIDES[] = { calibration_codec::PIER_SIDE_EAST, calibration_codec::PIER_SIDE_WEST };
 
 } // namespace
 
@@ -239,4 +291,101 @@ TEST(RotatorCalibration, AFailedReadIsNoTurn)
     cal.rotatorAngle = rot.Read();
     rot.mechanicalError = 0;
     EXPECT_EQ(GuideWith(cal, rot.Read()).rotator, RotatorAction::UnknownAtCalibration);
+}
+
+// ---- Which way a turn goes (#357) ----------------------------------------------------------
+
+TEST(RotatorTurn, TheTurnedCalibrationIsTheOneANewCalibrationWouldMake)
+{
+    for (bool mirrored : { false, true })
+        for (double angle = 0.; angle < 360.; angle += 25.)
+            for (int raParity : PARITIES)
+                for (int decParity : PARITIES)
+                    for (int side : SIDES)
+                        for (double turn : { 20., -75., 160. })
+                        {
+                            CalibrationRecord cal = SkyCamera { angle, mirrored }.Calibrate(raParity, decParity, side);
+                            CalibrationRecord want = SkyCamera { angle + turn, mirrored }.Calibrate(raParity, decParity, side);
+                            PointingResult r = AdjustForPointing(Turned(cal, turn));
+                            SCOPED_TRACE(testing::Message()
+                                         << "mirrored " << mirrored << " camera " << angle << " parity " << raParity << "/"
+                                         << decParity << " side " << side << " turn " << turn);
+                            EXPECT_LT(AngleError(r.cal.xAngle, want.xAngle), 1e-9);
+                            EXPECT_LT(AngleError(r.cal.yAngle, want.yAngle), 1e-9);
+                        }
+}
+
+TEST(RotatorTurn, AMeridianFlipDoesNotChangeTheDirection)
+{
+    // The flip turns the camera by 180 deg on the sky, and the Dec motor reverses unless the mount corrects it
+    for (bool mirrored : { false, true })
+        for (int decParity : PARITIES)
+            for (int side : SIDES)
+                for (bool decFlipRequired : { false, true })
+                {
+                    CalibrationRecord cal =
+                        SkyCamera { 40., mirrored }.Calibrate(calibration_codec::GUIDE_PARITY_EVEN, decParity, side);
+                    int otherSide = side == SIDES[0] ? SIDES[1] : SIDES[0];
+                    CalibrationRecord want = SkyCamera { 40. + 180. + 20., mirrored }.Calibrate(
+                        calibration_codec::GUIDE_PARITY_EVEN, decFlipRequired ? decParity : -decParity, otherSide);
+                    PointingInput in = Turned(cal, 20.);
+                    in.newPierSide = otherSide;
+                    in.decFlipRequired = decFlipRequired;
+                    PointingResult r = AdjustForPointing(in);
+                    SCOPED_TRACE(testing::Message() << "mirrored " << mirrored << " Dec parity " << decParity << " side "
+                                                    << side << " decFlipRequired " << decFlipRequired);
+                    ASSERT_TRUE(r.flipped);
+                    EXPECT_LT(AngleError(r.cal.xAngle, want.xAngle), 1e-9);
+                    EXPECT_LT(AngleError(r.cal.yAngle, want.yAngle), 1e-9);
+                    EXPECT_EQ(r.cal.decGuideParity, want.decGuideParity);
+                }
+}
+
+TEST(RotatorTurn, WithAnUnknownParityTheViewIsTakenAsMirrored)
+{
+    for (bool mirrored : { false, true })
+        for (bool raUnknown : { false, true })
+        {
+            CalibrationRecord cal = SkyCamera { 40., mirrored }.Calibrate(PARITIES[0], PARITIES[0], SIDES[0]);
+            (raUnknown ? cal.raGuideParity : cal.decGuideParity) = calibration_codec::GUIDE_PARITY_UNKNOWN;
+            PointingResult r = AdjustForPointing(Turned(cal, 20.));
+            EXPECT_LT(AngleError(r.cal.xAngle, cal.xAngle - 20. * M_PI / 180.), 1e-9);
+        }
+}
+
+TEST(RotatorTurn, ReversedSetByAnOlderVersionTurnsAsItDid)
+{
+    // it was set because the view is not mirrored: the rotator's angle is negated, and that alone turned it right
+    SkyCamera camera { 40., false };
+    CalibrationRecord cal = camera.Calibrate(PARITIES[0], PARITIES[0], SIDES[0]);
+    CalibrationRecord want = SkyCamera { 60., false }.Calibrate(PARITIES[0], PARITIES[0], SIDES[0]);
+    PointingInput in = Turned(cal, -20.); // a turn of +20, read reversed
+    in.rotatorDirectionByHand = RotatorDirection::FromProfile(true, false).byHand;
+    EXPECT_LT(AngleError(AdjustForPointing(in).cal.xAngle, want.xAngle), 1e-9);
+
+    // set by this version it says only that the rotator counts the other way, whatever the view
+    for (bool mirrored : { false, true })
+    {
+        cal = SkyCamera { 40., mirrored }.Calibrate(PARITIES[0], PARITIES[0], SIDES[0]);
+        want = SkyCamera { 20., mirrored }.Calibrate(PARITIES[0], PARITIES[0], SIDES[0]);
+        in = Turned(cal, -20.); // the rotator reads +20 as the camera turns by -20
+        in.rotatorDirectionByHand = RotatorDirection::FromProfile(true, true).byHand;
+        EXPECT_LT(AngleError(AdjustForPointing(in).cal.xAngle, want.xAngle), 1e-9) << mirrored;
+    }
+}
+
+TEST(RotatorTurn, ChangingReversedEndsTheOldMeaningAndTheSameValueDoesNot)
+{
+    EXPECT_FALSE(RotatorDirection::FromProfile(false, false).byHand);
+    EXPECT_FALSE(RotatorDirection::FromProfile(true, true).byHand);
+
+    RotatorDirection d = RotatorDirection::FromProfile(true, false);
+    EXPECT_TRUE(d.byHand);
+    EXPECT_FALSE(d.Set(true));
+    EXPECT_TRUE(d.byHand);
+    EXPECT_TRUE(d.Set(false));
+    EXPECT_FALSE(d.byHand);
+    EXPECT_TRUE(d.Set(true));
+    EXPECT_TRUE(d.reversed);
+    EXPECT_FALSE(d.byHand);
 }

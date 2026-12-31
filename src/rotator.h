@@ -40,7 +40,7 @@
 class Rotator
 {
     bool m_connected;
-    bool m_isReversed;
+    RotatorDirection m_direction;
 
 public:
     static wxArrayString RotatorList();
@@ -63,6 +63,8 @@ public:
     virtual RotatorAngle Position() const = 0;
 
     bool IsReversed() const;
+    // RotatorDirection::byHand of the selected rotator, false with none
+    static bool DirectionByHand();
     void SetReversed(bool val);
 };
 
@@ -80,7 +82,12 @@ inline RotatorAngle Rotator::RotatorPosition()
 
 inline bool Rotator::IsReversed() const
 {
-    return m_isReversed;
+    return m_direction.reversed;
+}
+
+inline bool Rotator::DirectionByHand()
+{
+    return pRotator && pRotator->m_direction.byHand;
 }
 
 #endif

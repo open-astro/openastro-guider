@@ -61,6 +61,21 @@ struct RotatorAngle
     bool Known() const;
 };
 
+// The "rotator reversed" setting: the rotator's angle grows from sky East towards North.
+struct RotatorDirection
+{
+    bool reversed = false;
+    // Reversed was set before the guider told a mirrored guide view from an unmirrored one (#357). It then stood for
+    // the rotator and the view together, so the view is not looked at and the calibration turns as it did.
+    bool byHand = false;
+
+    // From the profile: the setting, and whether a version that looks at the view wrote it
+    static RotatorDirection FromProfile(bool reversed, bool setWithView);
+
+    // A change is made knowing the view, so it ends byHand; the same value again changes nothing. True on a change.
+    bool Set(bool val);
+};
+
 // Reads the rotator's properties by their Alpaca names; false on failure, errorCode then as AlpacaClient sets it
 class RotatorProperties
 {
