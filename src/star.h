@@ -39,6 +39,7 @@
 #define STAR_H_INCLUDED
 
 #include "point.h"
+#include "star_noise.h"
 
 class Star : public PHD_Point
 {
@@ -105,16 +106,24 @@ inline Star::FindResult Star::GetError() const
 class GuideStar : public Star
 {
 public:
-    PHD_Point referencePoint;
+    PHD_Point referencePoint; // where it was found when its reference was taken
+    PHD_Point referenceOffset; // the field's offset from the lock position at that moment (multistar_refine.h)
+    unsigned int referenceFrames; // the frames that offset is averaged over
     unsigned int missCount;
     unsigned int zeroCount;
     PHD_Point offsetFromPrimary; // X,y offset from primary star location, set in AutoFind, used for dither recovery
     bool wasLost;
+    StarNoise noise;
 
-    GuideStar() : referencePoint(0., 0.), missCount(0), zeroCount(0), offsetFromPrimary(0., 0.), wasLost(false) { }
+    GuideStar()
+        : referencePoint(0., 0.), referenceOffset(0., 0.), referenceFrames(multistar_refine::REFERENCE_FRAMES), missCount(0),
+          zeroCount(0), offsetFromPrimary(0., 0.), wasLost(false)
+    {
+    }
 
     GuideStar(const Star& star)
-        : Star(star), referencePoint(star), missCount(0), zeroCount(0), offsetFromPrimary(0., 0.), wasLost(false)
+        : Star(star), referencePoint(star), referenceOffset(0., 0.), referenceFrames(multistar_refine::REFERENCE_FRAMES),
+          missCount(0), zeroCount(0), offsetFromPrimary(0., 0.), wasLost(false)
     {
     }
 

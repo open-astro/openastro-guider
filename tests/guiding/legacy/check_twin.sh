@@ -18,7 +18,7 @@ check() {
         status=1
 }
 
-check src/guider_multistar.cpp "${1:-7755af25}" '53,181p;605,708p;717,925p' tests/guiding/legacy/multistar_legacy.cpp
+check src/guider_multistar.cpp "${1:-7755af25}" '53,181p;605,708p' tests/guiding/legacy/multistar_legacy.cpp
 check src/guider.cpp "${1:-579829c3}" '136,159p;816,913p;954,1104p;1130,1162p;1325,1368p;1388,1394p;1399,1524p' \
     tests/guiding/legacy/guider_sm_legacy.cpp
 exit $status

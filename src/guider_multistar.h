@@ -59,6 +59,8 @@ class GuiderMultiStar : public Guider
     bool m_multiStarMode;
     bool m_stabilizing;
     bool m_lockPositionMoved;
+    StarNoise m_primaryNoise; // how much the primary star moves against the field (multistar_refine.h)
+    unsigned int m_primaryMissCount = 0;
     unsigned int m_starsUsed = 0;
     unsigned int m_lastStarsUsed;
 

@@ -88,6 +88,8 @@ void GuiderMultiStar::SetMultiStarMode(bool val)
     if (val && !oldVal)
     {
         m_primaryDistStats->ClearAll();
+        m_primaryNoise.Clear();
+        m_primaryMissCount = 0;
         if (IsCalibratingOrGuiding())
         {
             // Keep calibrating or guiding on the current star and lock position (#187): stopping, auto-selecting
@@ -95,8 +97,7 @@ void GuiderMultiStar::SetMultiStarMode(bool val)
             // settle for the client. Secondary stars from the selection are found again at their offsets from the
             // primary once it has stabilized, as after a lock position change; without any, guiding goes on with
             // the single star until the next selection. Their references are taken again once the primary has
-            // stabilized, the same refresh PHD2 makes after a dither. The lock did not move here, so any offset
-            // left when stabilization ends is carried into them; keeping the selection's references would avoid it.
+            // stabilized, as after a dither, less the primary's offset from the lock at that moment (#343).
             if (m_guideStars.size() > 1)
             {
                 m_lockPositionMoved = true;
@@ -363,6 +364,8 @@ bool GuiderMultiStar::AutoSelect(const wxRect& roi, bool willForceRecal)
         Debug.Write(buff + "\n");
 
         m_primaryDistStats->ClearAll();
+        m_primaryNoise.Clear();
+        m_primaryMissCount = 0;
 
         if (SetLockPosition(m_primaryStar))
         {
@@ -481,7 +484,7 @@ static void DebugWrite(const std::string& line)
     Debug.Write(wxString(line));
 }
 
-// Use secondary stars to refine Offset value if appropriate.  Return of true means offset has been adjusted
+// Use secondary stars to refine Offset value: the offset of the whole field.  Return of true means offset has been adjusted
 // (multistar_refine::Refine)
 bool GuiderMultiStar::RefineOffset(const usImage *pImage, GuiderOffset *pOffset)
 {
@@ -505,6 +508,8 @@ bool GuiderMultiStar::RefineOffset(const usImage *pImage, GuiderOffset *pOffset)
             multistar_refine::State state;
             state.stabilizing = m_stabilizing;
             state.lockPositionMoved = m_lockPositionMoved;
+            state.primaryNoise = m_primaryNoise;
+            state.primaryMissCount = m_primaryMissCount;
 
             auto find = [this, pImage](GuideStar& star, double x, double y, bool verbose)
             {
@@ -519,6 +524,8 @@ bool GuiderMultiStar::RefineOffset(const usImage *pImage, GuiderOffset *pOffset)
 
             m_stabilizing = state.stabilizing;
             m_lockPositionMoved = state.lockPositionMoved;
+            m_primaryNoise = state.primaryNoise;
+            m_primaryMissCount = state.primaryMissCount;
             m_starsUsed = res.starsUsed;
             if (res.refined)
             {
