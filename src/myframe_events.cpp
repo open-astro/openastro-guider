@@ -259,18 +259,18 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
 
         m_exposurePending = false;
 
-        if (pGuider->GetPauseType() == PAUSE_FULL)
+        // The last frame of a capture, a single exposure or one with a stop request pending, is handled as with the other
+        // pause: nothing takes another one, so without it the capture stayed active until a restart (#370)
+        if (pGuider->GetPauseType() == PAUSE_FULL && m_continueCapturing)
         {
             delete pNewFrame;
-            // the frame after a camera auto-reconnect decides it all the same (#340); one that a stop request cut short
-            // does not
+            // the frame after a camera auto-reconnect decides it all the same (#340)
             if (err)
             {
                 CaptureFailures::Failure const captureFailure =
                     pCamera ? pCamera->TakeCaptureFailure() : CaptureFailures::Failure();
-                if (!m_exposureStopRequested || !captureFailure.Empty())
-                    m_cameraReconnect.OnDroppedFrame(captureFailure.Empty() ? CaptureFailures::kFallback
-                                                                            : CaptureFailures::Text(captureFailure));
+                m_cameraReconnect.OnDroppedFrame(captureFailure.Empty() ? CaptureFailures::kFallback
+                                                                        : CaptureFailures::Text(captureFailure));
             }
             else if (m_cameraReconnect.OnGoodFrame() == CameraReconnect::Report::Reconnected)
                 EvtServer.NotifyEquipmentReconnected("camera");
@@ -348,10 +348,13 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
             bool const reconnectFailed = report == CameraReconnect::Report::Failed && !stopping;
             // the guide / dither request this ends fails with the reason, and so does an interrupted calibration
             // (NotifyGuidingStopped, FinishStop and Guider::StopGuiding read it, so the event order is unchanged)
+            // a capture that ends anyway has nothing left to stop, only a pause that is not this frame's to end (#370)
             if (!stopping)
+            {
                 m_captureFailureStopReason = failure;
-            StopCapturing();
-            m_captureFailureStopReason.clear(); // one-shot, even if StopCapturing did not reach FinishStop
+                StopCapturing();
+                m_captureFailureStopReason.clear(); // one-shot, even if StopCapturing did not reach FinishStop
+            }
             if (pGuider->IsCalibratingOrGuiding())
             {
                 pGuider->StopGuiding();

@@ -1476,6 +1476,24 @@ build that fails for any reason leaves them loaded. With `clear_existing` they u
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
 
+## 2026-12-31 — the last frame of a capture during a full pause (#370)
+
+No new method, field or event. During a pause with type `full` the frames of a loop or of guiding are dropped, as before,
+but no longer the last one of a capture:
+
+- A `capture_single_frame` that is exposing when the pause comes, or is requested during it, ends with
+  `SingleFrameComplete` and `LoopingExposuresStopped`.
+- A `stop_capture` whose last frame is still exposing when the pause comes ends with `LoopingExposuresStopped`.
+
+They sent neither. After the pause `get_app_state` stayed what it was (`Looping`, `Calibrating` or `Guiding`), every later
+`capture_single_frame` was refused, and `loop` returned 0 without starting anything, until the daemon was restarted.
+
+A last frame that fails or is cut short during a pause of either type no longer ends the pause: no `Resumed` is sent, and
+`get_paused` stays true until `set_paused` false or another `stop_capture`. That is a single exposure, or the frame that
+was exposing at a `stop_capture` right before the pause. A good last frame never ended it.
+
+ARA: no code change needed.
+
 ## 2026-12-31 — a camera reconnect whose first frame fails as the capture ends (#340, amends #243)
 
 No new method, field or event. A `capture_single_frame` whose frame after a camera auto-reconnect failed sent

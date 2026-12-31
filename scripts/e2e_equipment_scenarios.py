@@ -2613,6 +2613,51 @@ def scenario_reconnect_while_paused(lane):
     return "a good frame in a full pause: EquipmentReconnected; a failed one, then a stop: EquipmentReconnectFailed"
 
 
+def scenario_single_frame_in_full_pause(lane):
+    """#370: a full pause drops the frames of a loop, but the last frame of a capture ends it: a single exposure, whether
+    the pause comes during it or before it, and the frame that was exposing at stop_capture. A failed single exposure
+    does not end the pause. The next capture is accepted."""
+    cli, fake = lane.cli, lane.fake
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+    fake.request("PUT", "/fake/exposures", {"timed": "true"})
+    try:
+        mark = cli.mark()
+        expect(cli.call("capture_single_frame", {"exposure": 1500}) == 0, "capture_single_frame did not return 0")
+        time.sleep(0.4)
+        cli.call("set_paused", {"paused": True, "type": "full"})
+        time.sleep(3)
+        got = capture_events(settle_events(cli, mark))
+        expect(got == GOOD_FRAME, f"a full pause during a single exposure: {got}, expected {GOOD_FRAME}")
+        got = single_frame(cli)
+        expect(got == GOOD_FRAME, f"a single exposure during a full pause: {got}, expected {GOOD_FRAME}")
+        fake.inject("imageready", 1280, 1, "e2e failed in a full pause")
+        mark = cli.mark()
+        got = single_frame(cli)
+        expect("SingleFrameComplete(False)" in got and not cli.events_since(mark, ("Resumed",)) and cli.call("get_paused"),
+               f"a failed single exposure during a full pause: {got}, paused {cli.call('get_paused')}")
+        cli.call("set_paused", {"paused": False})
+        # the pause comes while the frame that was exposing at stop_capture is not back yet
+        cli.call("set_exposure", {"exposure": 1500})
+        mark = cli.mark()
+        cli.call("loop")
+        cli.wait_events(mark, "LoopingExposures", timeout=20)
+        time.sleep(0.3)
+        mark = cli.mark()
+        cli.call("stop_capture")
+        cli.call("set_paused", {"paused": True, "type": "full"})
+        cli.wait_events(mark, "LoopingExposuresStopped", timeout=15)
+    finally:
+        cli.call("set_paused", {"paused": False})
+        cli.call("set_exposure", {"exposure": EXPOSURE_MS})
+        fake.request("PUT", "/fake/exposures", {"timed": "false"})
+    expect(cli.call("get_app_state") == "Stopped", f"{cli.call('get_app_state')} after the pause")
+    got = single_frame(cli)
+    expect(got == GOOD_FRAME, f"a single exposure after the pause: {got}, expected {GOOD_FRAME}")
+    return ("in a full pause a single exposure and a stopped loop end, a failed exposure keeps the pause, and the next "
+            "capture is accepted")
+
+
 def scenario_ga_exit_restore(lane):
     """shutdown while a GA run is measuring: the settings it turned off are on again after a restart."""
     cli = lane.cli
@@ -2862,6 +2907,7 @@ def run_faults(lane, args):
              lambda: scenario_reconnect_owed_once(lane), True),
             ("a camera reconnect whose first frame comes in a full pause (#340)",
              lambda: scenario_reconnect_while_paused(lane), False),
+            ("the last frame of a capture in a full pause (#370)", lambda: scenario_single_frame_in_full_pause(lane), False),
             ("Guiding Assistant settings restored on exit", lambda: scenario_ga_exit_restore(lane), False)):
         if calibrated:
             lane.step_from_known_start(name, fn, guiding)
