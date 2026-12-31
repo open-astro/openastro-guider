@@ -411,6 +411,22 @@ TEST(StarFindSynthetic, PeakModeNeverReportsSaturation)
     EXPECT_RESULT(o, Result::Ok);
 }
 
+TEST(StarFindSynthetic, PeakModeWithADarkDoesNotJudgeTheCornerPixel)
+{
+    // #355: it keeps no positions of the brightest pixels, so the look-up in the raw pixels read the first one
+    std::vector<unsigned short> light = StarFrame(100.3, 80.6, 1.5, 30000, 10, 1);
+    std::vector<unsigned short> const px = LessDark(light, 700, 10, 0);
+    light[0] = 65535;
+    StarImage im = View(px, W, H);
+    im.raw = light.data();
+    for (unsigned short maxADU : { 0, 65535 })
+    {
+        Output o = FindStar(im, 100, 81, 15, Mode::Peak, 0.0, 99.0, maxADU);
+        EXPECT_TRUE(o.found);
+        EXPECT_RESULT(o, Result::Ok) << maxADU;
+    }
+}
+
 // --- rejection branches ---
 
 TEST(StarFindSynthetic, HotPixelIsRejectedByTheDefaultMinHfd)
