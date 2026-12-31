@@ -31,6 +31,7 @@ struct Scenario
     double noisePx = 0.; // standard deviation of a measured position
     double uneven = 0.; // standard deviation of a pulse's distance, as a fraction of it
     double southRate = 1.; // relative to North
+    double southAlternates = 0.; // South pulses move this fraction more and less in turn, negative: less first
     int stallAfter = -1; // the mount sticks again after this many South pulses that moved it fully...
     double stallMs = 0.; // ...for this much pulse time
 };
@@ -50,6 +51,7 @@ class SimMount
     double m_pos = 0.;
     double m_slackMs;
     int m_fullSouthPulses = 0;
+    int m_southPulses = 0;
 
     double Frame() { return m_pos + m_s.noisePx * m_gauss(m_rng); }
 
@@ -66,7 +68,8 @@ public:
     {
         double taken = std::min(ms, m_slackMs);
         m_slackMs -= taken;
-        m_pos -= (ms - taken) * kRate * m_s.southRate * (1. + m_s.uneven * m_gauss(m_rng)) - m_s.driftPx;
+        double turn = 1. + (m_southPulses++ % 2 ? -1. : 1.) * m_s.southAlternates;
+        m_pos -= (ms - taken) * kRate * m_s.southRate * turn * (1. + m_s.uneven * m_gauss(m_rng)) - m_s.driftPx;
         if (taken == 0. && ++m_fullSouthPulses == m_s.stallAfter)
             m_slackMs = m_s.stallMs;
         return Frame();
@@ -232,6 +235,76 @@ TEST(BacklashMeasure, StallAfterTwoGoodStepsIsCounted)
     Outcome r = MeasureOn(s);
     EXPECT_NEAR(r.m.ms, 1500., 1.); // all the pulse time that moved nothing
     EXPECT_TRUE(r.reliable);
+}
+
+// A later stall shorter than a step does not fail the trial, so it must not get into South's rate: that read 313 ms
+TEST(BacklashMeasure, ALaterShortStallDoesNotLowerTheResult)
+{
+    for (int pulse : { 750, 1000 })
+        for (double stall : { 500., 700. })
+            for (int stallAfter : { 3, 5, 6 })
+                for (double noise : { 0., 0.1 })
+                {
+                    Scenario s;
+                    s.backlashMs = 600.;
+                    s.pulseMs = pulse;
+                    s.noisePx = noise;
+                    s.stallAfter = stallAfter;
+                    s.stallMs = stall;
+                    double sum = 0.;
+                    int reliable = 0;
+                    int below3 = 0;
+                    for (int seed = 0; seed < 1000; seed++)
+                    {
+                        Outcome r = MeasureOn(s, seed);
+                        if (!r.reliable)
+                            continue;
+                        reliable++;
+                        sum += r.m.ms;
+                        below3 += r.m.ms < s.backlashMs - 3. * r.m.sigmaMs;
+                    }
+                    SCOPED_TRACE(testing::Message() << "pulse " << pulse << ", stall " << stall << " ms after " << stallAfter
+                                                    << ", noise " << noise << ", reliable " << reliable);
+                    ASSERT_GT(reliable, 0);
+                    EXPECT_GT(sum / reliable, s.backlashMs - 40.);
+                    EXPECT_LE(below3, 0.015 * reliable);
+                }
+}
+
+// With long pulses a leg has few steps, and one that is a fifth too short takes hundreds of ms off the result
+TEST(BacklashMeasure, ALaterShortStallDoesNotLowerTheResultOfLongPulses)
+{
+    struct Case
+    {
+        int pulseMs;
+        double stallMs;
+    };
+    for (const Case& c : { Case { 1200, 290. }, Case { 2500, 500. }, Case { 2500, 600. } })
+    {
+        Scenario s;
+        s.backlashMs = 600.;
+        s.pulseMs = c.pulseMs;
+        s.stallAfter = 3;
+        s.stallMs = c.stallMs;
+        Outcome r = MeasureOn(s);
+        EXPECT_TRUE(r.reliable);
+        EXPECT_NEAR(r.m.ms, 600., 1.) << "pulse " << c.pulseMs << ", stall " << c.stallMs;
+    }
+}
+
+// South alone moves short-long-short-long: a short step is no stall
+TEST(BacklashMeasure, AlternatingSouthStepsAreNotStalls)
+{
+    for (double backlash : { 0., 1200. })
+    {
+        Scenario s;
+        s.backlashMs = backlash;
+        s.noisePx = 0.05;
+        s.southAlternates = -0.15;
+        Statistics st = Repeat(s, 3000);
+        EXPECT_GE(st.reliable, 0.8 * st.runs);
+        EXPECT_LE(st.Of(st.above3), 0.025) << backlash;
+    }
 }
 
 TEST(BacklashMeasure, LaterStallFailsTheTrial)
