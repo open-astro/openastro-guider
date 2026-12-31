@@ -97,6 +97,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -224,9 +225,9 @@ public:
 template<class Match>
 std::vector<Event> TakeOut(std::vector<Event>& ev, Match match)
 {
-    auto taken = std::stable_partition(ev.begin(), ev.end(), [&match](const Event& e) { return !match(e); });
-    std::vector<Event> out(taken, ev.end());
-    ev.erase(taken, ev.end());
+    std::vector<Event> out;
+    std::copy_if(ev.begin(), ev.end(), std::back_inserter(out), match);
+    std::erase_if(ev, match);
     return out;
 }
 
@@ -506,7 +507,10 @@ bool PlanActsAfter(const Plan& plan, int f)
 // #348: the index of the event where the twin's South nudge measured Dec off
 // square and the run's square to RA: the first event that differs is the
 // nudge's distance (or, when that rounds to the same text, the pulse it came
-// to), and the calibration's axes are not square. -1 for any other scenario.
+// to), and the calibration's axes are not square. With square axes the run's
+// distance and Dec rate (#349) can still be a rounding error from the twin's,
+// which can put the pulse, rounded down, 1 ms off: which scenarios do depends
+// on the compiler. -1 for any other scenario.
 int NudgeSquareDecEvent(const Pair& p)
 {
     const std::vector<Event>& a = p.legacy.events;
@@ -522,7 +526,12 @@ int NudgeSquareDecEvent(const Pair& p)
         return -1;
     const Measured& m = p.legacy.measured;
     if (std::fabs(std::cos(m.xAngle - m.yAngle)) < 1e-9)
-        return -1;
+    {
+        const std::string pulse = "Sending NudgeSouth pulse of duration ";
+        if (!bothSay(pulse.c_str()) ||
+            std::abs(std::stoi(ea.text.substr(pulse.size())) - std::stoi(eb.text.substr(pulse.size()))) > 1)
+            return -1;
+    }
     return (int) (differ.first - a.begin());
 }
 
@@ -568,12 +577,13 @@ int NudgeSquareDecEvent(const Pair& p)
 }
 
 // #349: the run failed at the end of a North leg the twin accepted, as less than half of it was Dec
-::testing::AssertionResult IdenticalUntilTooLittleDec(const Pair& p)
+::testing::AssertionResult IdenticalUntilTooLittleDec(const Scenario& sc, const Pair& p)
 {
     const std::vector<Event>& a = p.legacy.events;
     const std::vector<Event>& b = p.extracted.events;
     const Measured& twin = p.legacy.measured;
-    if (std::fabs(std::sin(twin.yAngle - twin.xAngle)) >= 0.5)
+    // with assumeOrthogonal the twin's angle is the squared one, not the leg's
+    if (!sc.settings.assumeOrthogonal && std::fabs(std::sin(twin.yAngle - twin.xAngle)) >= 0.5)
         return ::testing::AssertionFailure() << "#349: failed a North leg that is mostly Dec";
     auto differ = std::mismatch(a.begin(), a.end(), b.begin(), b.end(), SameEvent);
     if (differ.second == b.end() || differ.second->text.rfind("North leg: the star moved", 0) != 0)
@@ -589,7 +599,7 @@ int NudgeSquareDecEvent(const Pair& p)
 ::testing::AssertionResult Matches(const Scenario& sc, const Pair& p)
 {
     if (p.extracted.fail == Fail::DecDidNotMove && p.legacy.fail != Fail::DecDidNotMove)
-        return IdenticalUntilTooLittleDec(p);
+        return IdenticalUntilTooLittleDec(sc, p);
     int f = DecModeChangedFrame(sc, p.legacy);
     if (f >= 0)
         return IdenticalUntilDecModeChanged(sc, p, f);
