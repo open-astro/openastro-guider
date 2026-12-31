@@ -19,7 +19,8 @@ namespace AlpacaFrame
 bool IsWholeFrame(int width, int height, int fullWidth, int fullHeight, bool fullSizeKnown);
 
 // Whether a camera's own NumX and NumY, read before a region was set, are its full frame: some drivers round it down and
-// refuse a larger one. Not when they are a guiding subframe it was left at, or still in the pixels of a smaller binning.
+// refuse a larger one. Not when they are a guiding subframe it was left at, or still in the pixels of another binning:
+// bin 4's are three quarters of bin 3's, so the limit is tighter than IsWholeFrame's.
 bool IsOwnFullSize(int numX, int numY, int estimatedWidth, int estimatedHeight);
 
 // The frame a picture is written to: pixel (0, 0) of the picture is (originX, originY) of the frame, and only the
