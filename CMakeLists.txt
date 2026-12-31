@@ -197,6 +197,7 @@ set(cam_SRC
   ${phd_src_dir}/capture_cleanup.cpp
   ${phd_src_dir}/capture_cleanup.h
   ${phd_src_dir}/capture_failure.cpp
+  ${phd_src_dir}/camera_reconnect.h
   ${phd_src_dir}/capture_failure.h
   ${phd_src_dir}/instance_lock.cpp
   ${phd_src_dir}/instance_lock.h

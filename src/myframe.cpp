@@ -533,9 +533,10 @@ void MyFrame::DoTryReconnect()
     // The camera the last reconnect brought back failed again before it delivered a frame: the server read it
     // as connected while it was not (AlpacaBridge does, for an ASI camera unbound from USB). That reconnect
     // failed, and reconnecting again at once would fail the same way, so the #104 retry takes over.
-    if (m_cameraReconnectUnconfirmed)
+    bool const unconfirmed = m_cameraReconnect.AwaitingFrame();
+    m_cameraReconnect.OnReconnecting();
+    if (unconfirmed)
     {
-        m_cameraReconnectUnconfirmed = false;
         const wxString reason(_("the camera failed its first frame after reconnecting"));
         Debug.Write("Camera Re-connect not confirmed: " + reason + "\n");
         EvtServer.NotifyEquipmentReconnectFailed("camera", m_cameraReconnectThrottle.Attempts(), reason);
@@ -595,7 +596,7 @@ void MyFrame::DoTryReconnect()
         if (exposurePending)
         {
             Debug.Write("Camera Re-connect: EquipmentReconnected waits for the next frame\n");
-            m_cameraReconnectUnconfirmed = true;
+            m_cameraReconnect.OnConnected();
         }
         else
             EvtServer.NotifyEquipmentReconnected("camera");
@@ -826,6 +827,7 @@ void MyFrame::ScheduleExposure()
     assert(!m_exposurePending);
 
     m_exposurePending = true;
+    m_exposureStopRequested = false;
 
     // #97: this exposure must not report the reason an earlier one failed
     if (pCamera)
@@ -1032,6 +1034,7 @@ bool MyFrame::StopCapturing()
 
         if (m_exposurePending)
         {
+            m_exposureStopRequested = true;
             m_pPrimaryWorkerThread->RequestStop();
             finished = false;
         }

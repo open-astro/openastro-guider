@@ -262,6 +262,18 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
         if (pGuider->GetPauseType() == PAUSE_FULL)
         {
             delete pNewFrame;
+            // the frame after a camera auto-reconnect decides it all the same (#340); one that a stop request cut short
+            // does not
+            if (err)
+            {
+                CaptureFailures::Failure const captureFailure =
+                    pCamera ? pCamera->TakeCaptureFailure() : CaptureFailures::Failure();
+                if (!m_exposureStopRequested || !captureFailure.Empty())
+                    m_cameraReconnect.OnDroppedFrame(captureFailure.Empty() ? CaptureFailures::kFallback
+                                                                            : CaptureFailures::Text(captureFailure));
+            }
+            else if (m_cameraReconnect.OnGoodFrame() == CameraReconnect::Report::Reconnected)
+                EvtServer.NotifyEquipmentReconnected("camera");
             Debug.Write("guider is paused, ignoring frame, not scheduling exposure\n");
             return;
         }
@@ -294,6 +306,7 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
             if (m_frameRetries.OnFailedFrame(captureFailure, phase, m_continueCapturing && !m_singleExposure.enabled,
                                              pCamera && pCamera->Connected))
             {
+                m_cameraReconnect.OnDroppedFrame(std::string(failure.utf8_str()));
                 bool guiding = phase == CaptureFailures::FramePhase::Guiding;
                 Debug.Write(wxString::Format("OnExposeComplete: %s frame failed (%s), retry %d of %d\n",
                                              guiding ? "guiding" : "calibration", failure, m_frameRetries.Count(),
@@ -316,23 +329,23 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
             Debug.Write(wxString::Format("OnExposeComplete: %s\n", failure));
 
             bool stopping = !m_continueCapturing;
-            // The camera the auto-reconnect brought back failed its first frame: that reconnect failed, and the
-            // camera is disconnected below for the #104 retry. A frame cut short by a stop request proves nothing
-            // either way, and the server reads the camera as connected, so that one confirms the reconnect.
-            bool reconnectFailed = false;
-            if (m_cameraReconnectUnconfirmed)
-            {
-                m_cameraReconnectUnconfirmed = false;
-                if (stopping)
-                    EvtServer.NotifyEquipmentReconnected("camera");
-                else
-                {
-                    reconnectFailed = true;
-                    EvtServer.NotifyEquipmentReconnectFailed(
-                        "camera", m_cameraReconnectThrottle.Attempts(),
-                        wxString::Format(_("the camera failed its first frame after reconnecting: %s"), failure));
-                }
-            }
+            // The camera the auto-reconnect brought back failed its first frame: that reconnect failed. A capture that
+            // was to go on ends here, and the camera is disconnected below for the #104 retry. One that ends anyway (a
+            // single exposure, or a stop request that is pending) keeps the camera connected, for the next capture:
+            // the retry waits while a PA session is active (#340). A frame that a stop request cut short, and that did
+            // not fail by itself, proves nothing either way, and the server reads the camera as connected, so that one
+            // confirms the reconnect.
+            bool const cutShort = m_exposureStopRequested && captureFailure.Empty();
+            wxString const reconnectFailure =
+                cutShort ? wxString::FromUTF8(m_cameraReconnect.DroppedFailure().c_str()) : failure;
+            CameraReconnect::Report const report = m_cameraReconnect.OnFailedFrame(cutShort, stopping);
+            if (report == CameraReconnect::Report::Reconnected)
+                EvtServer.NotifyEquipmentReconnected("camera");
+            else if (report == CameraReconnect::Report::Failed)
+                EvtServer.NotifyEquipmentReconnectFailed(
+                    "camera", m_cameraReconnectThrottle.Attempts(),
+                    wxString::Format(_("the camera failed its first frame after reconnecting: %s"), reconnectFailure));
+            bool const reconnectFailed = report == CameraReconnect::Report::Failed && !stopping;
             // the guide / dither request this ends fails with the reason, and so does an interrupted calibration
             // (NotifyGuidingStopped, FinishStop and Guider::StopGuiding read it, so the event order is unchanged)
             if (!stopping)
@@ -369,10 +382,9 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
         pNewFrame->FrameNum = ++m_frameCounter;
         m_frameRetries.OnGoodFrame(); // #116, #136: the retry budget is for consecutive failures
 
-        // the first frame after a camera auto-reconnect: the camera is back
-        if (m_cameraReconnectUnconfirmed)
+        // the first good frame after a camera auto-reconnect: the camera is back
+        if (m_cameraReconnect.OnGoodFrame() == CameraReconnect::Report::Reconnected)
         {
-            m_cameraReconnectUnconfirmed = false;
             Debug.Write("OnExposeComplete: frame received, camera reconnect confirmed\n");
             EvtServer.NotifyEquipmentReconnected("camera");
         }

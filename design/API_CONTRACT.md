@@ -1475,6 +1475,32 @@ build that fails for any reason leaves them loaded. With `clear_existing` they u
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
 
+## 2026-12-31 — a camera reconnect whose first frame fails as the capture ends (#340, amends #243)
+
+No new method, field or event. A `capture_single_frame` whose frame after a camera auto-reconnect failed sent
+`EquipmentReconnected{camera}`, as if a stop had cut it short, although no frame had come.
+
+- When the frame after the reconnect fails and the capture ends with it (a `capture_single_frame`, or a `loop` or
+  `guide` with a `stop_capture` pending), `EquipmentReconnectFailed{camera}` goes out with the reason "the camera failed
+  its first frame after reconnecting: <the #97 failure text>". Unlike a capture that was to go on, the camera stays
+  connected (`get_connected` true) and the #104 retry does not start, so the next capture can be requested at once, also
+  during a PA session. `EquipmentReconnected{camera}` follows with the next good frame, just before that frame's events.
+- That is for a frame that fails with the camera still there, such as Alpaca 1280. A frame that fails because the camera
+  is gone again (NotConnected, a refused connection, a capture timeout) disconnects it as in #243, with the reason
+  without the failure text, and the #104 retry connects it, after the PA session when there is one.
+- A frame that comes or fails while guiding is paused with `full` counts too: `EquipmentReconnected` is sent during the
+  pause, or no longer sent when the next frame is cut short by a stop.
+- If the client disconnects the camera instead, and connecting it again fails, the #104 retry sends that
+  `EquipmentReconnected` when it connects the camera. It is sent once either way, and not at all when another camera is
+  selected.
+- A frame cut short by `stop_capture` still confirms the reconnect (`EquipmentReconnected`), unless a frame dropped by
+  the #116 / #136 retry failed since the reconnect: then no frame came, and it is `EquipmentReconnectFailed` as above,
+  with that frame's failure.
+- Not changed: a loop or guide nobody stopped still ends with the camera disconnected and the #104 retry; the order of
+  `SingleFrameComplete` and `LoopingExposuresStopped` after the camera's event.
+
+ARA: no code change needed. Its camera fault is no longer closed by a frame that failed.
+
 ## 2026-12-31 — Guiding Assistant figures (#344, #345, #352, #354)
 
 No field is added, removed or renamed in `guiding_assistant_get_status` or the `GuidingAssistant…` events.
