@@ -1556,8 +1556,8 @@ ARA: no code change. The new `Reason` is one more failed calibration.
 No new method, field or value. The backlash test read too low, and reported a result as `valid` although its trial
 pulse had just missed.
 
-- A test whose trial pulses end more than 2 arc-sec (and more than 3 sigma) from where the North moves began now ends
-  with `state` `done` and `backlash_result` `aborted`, in `guiding_assistant_get_status` and `GuidingAssistantDone`.
+- A test whose trial pulses end more than 2 arc-sec from where the North moves began, and further than a steady mount can
+  (South up to 5 % faster or slower than North, and its uneven steps) or after it stuck again, now ends with `state` `done` and `backlash_result` `aborted`, in `guiding_assistant_get_status` and `GuidingAssistantDone`.
   As for any aborted test there is then no `backlash_ms`, `backlash_sigma_ms` or `backlash_px`, and `recommendations`
   has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1.
 - After any `aborted` test `backlash_status` stays in the result and says why: here "Test correction did not bring the

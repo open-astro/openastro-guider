@@ -109,7 +109,7 @@ public:
 private:
     double DriftPxSinceNorthStart() const;
     void MeasureFromLegs();
-    void CheckTrial(double decDelta);
+    void CheckTrial(double decLocation);
 
 public:
     BacklashTool();

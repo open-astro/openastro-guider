@@ -37,6 +37,10 @@ struct Measurement
     double sigmaPx = 0.; // one standard deviation
     double sigmaMs = 0.;
     double northRate = 0.; // px/ms without the drift, 0 if it could not be measured
+    double trialMarginPx = 0.; // how far from the start a steady mount may be after both legs and the trial pulse
+    size_t steadyAt = 0; // the South step the backlash was read at
+    double northStep = 0.; // px a pulse moved the star North, without the drift
+    double driftPerStep = 0.; // px, North positive
 };
 
 // South steps in a row that must keep up with the North steps before the backlash counts as taken up. Three, not two: a
@@ -51,9 +55,10 @@ int LegStepCount(int pulseMs, double clearedMs);
 // northDriftPx: how far the star drifted by itself during the North leg.
 Measurement Measure(const std::vector<double>& north, const std::vector<double>& south, int pulseMs, double northDriftPx);
 
-// The trial ended missPx (drift removed) from where the North leg began. Is that more than both the
-// tolerance and what the measurement's own uncertainty explains?
-bool TrialMissed(double missPx, double tolerancePx, double sigmaPx);
+// The trial pulse should bring the star back to where the North leg began. It ended at trialEnd, missPx from there with
+// the drift removed. Missed when that is more than the tolerance, and either more than a steady mount can miss by or
+// the mount stuck again after the steps the backlash was read from: south is the leg Measure had.
+bool TrialMissed(const Measurement& m, const std::vector<double>& south, double trialEnd, double missPx, double tolerancePx);
 
 } // namespace backlash_measure
 

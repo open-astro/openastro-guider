@@ -86,7 +86,7 @@ public:
         r.m = backlash_measure::Measure(north, south, m_s.pulseMs, m_s.driftPx * steps);
         double end = South(r.m.ms);
         r.missPx = end - north.front() - m_s.driftPx * (2 * steps + 1);
-        r.reliable = r.m.result == Result::Valid && !TrialMissed(r.missPx, kTolerancePx, r.m.sigmaPx);
+        r.reliable = r.m.result == Result::Valid && !TrialMissed(r.m, south, end, r.missPx, kTolerancePx);
         return r;
     }
 };
@@ -254,6 +254,28 @@ TEST(BacklashMeasure, LaterStallFailsTheTrial)
     EXPECT_GE(failed, 190);
 }
 
+TEST(BacklashMeasure, AStallAtTheEndOfTheLegFailsTheTrial)
+{
+    // The last South pulses and the trial pulse: over a long leg the total miss alone is within what a slightly slower
+    // South adds up to
+    // after 13 only the trial pulse sticks
+    for (int stallAfter : { 9, 12, 13 })
+    {
+        Scenario s;
+        s.backlashMs = 1000.;
+        s.noisePx = 0.15;
+        s.stallAfter = stallAfter;
+        s.stallMs = 2000.;
+        int failed = 0;
+        for (unsigned int seed = 0; seed < 500; seed++)
+        {
+            Outcome r = MeasureOn(s, seed);
+            failed += !r.reliable;
+        }
+        EXPECT_GE(failed, 475) << stallAfter;
+    }
+}
+
 TEST(BacklashMeasure, StallOfABacklashFreeMountFailsTheTrialToo)
 {
     // nothing measured, so no trial pulse is sent, but the star is still not back where it began
@@ -362,11 +384,52 @@ TEST(BacklashMeasure, LegsHaveRoomForFourSecondsOfBacklash)
     }
 }
 
-TEST(BacklashMeasure, TrialMissedBeyondToleranceAndUncertainty)
+TEST(BacklashMeasure, TrialMissedBeyondToleranceAndMargin)
 {
-    EXPECT_FALSE(TrialMissed(0.5, 0.52, 0.1));
-    EXPECT_FALSE(TrialMissed(-0.5, 0.52, 0.1));
-    EXPECT_TRUE(TrialMissed(0.6, 0.52, 0.1));
-    EXPECT_TRUE(TrialMissed(-0.6, 0.52, 0.1)); // over-shot
-    EXPECT_FALSE(TrialMissed(0.6, 0.52, 0.21)); // the measurement is no better than that
+    Measurement m;
+    m.steadyAt = 1;
+    m.northStep = 1.;
+    m.px = 1.;
+    m.trialMarginPx = 1.5;
+    const std::vector<double> steady { 5., 4., 3., 2., 1. };
+    EXPECT_FALSE(TrialMissed(m, steady, 0., 1.4, 0.5));
+    EXPECT_FALSE(TrialMissed(m, steady, 0., -1.4, 0.5));
+    EXPECT_TRUE(TrialMissed(m, steady, 0., 1.6, 0.5));
+    EXPECT_TRUE(TrialMissed(m, steady, 0., -1.6, 0.5)); // over-shot
+    EXPECT_FALSE(TrialMissed(m, steady, 0., 1.6, 1.7)); // under 2 arcsec
+    // stuck again, in the leg and at the trial pulse
+    EXPECT_TRUE(TrialMissed(m, { 5., 4., 3.9, 3.7, 2.7 }, 1.7, 1.4, 0.5));
+    EXPECT_TRUE(TrialMissed(m, { 5., 4., 3., 2., 1.6 }, 1.4, 1.4, 0.5));
+}
+
+// A mount a little faster or slower South, or a little uneven, is measured as well as Measure can: the star is off at
+// the end only because that added up over the legs, and the result is not turned away for it
+TEST(BacklashMeasure, ASteadyMountPassesTheTrial)
+{
+    struct Case
+    {
+        double southRate, uneven;
+    };
+    for (const Case& c : { Case { 0.95, 0. }, Case { 0.97, 0. }, Case { 1.03, 0. }, Case { 1., 0.1 }, Case { 0.97, 0.05 } })
+        for (double backlash : { 300., 600., 1000. })
+            for (int pulse : { 500, 1000 })
+            {
+                Scenario s;
+                s.backlashMs = backlash;
+                s.pulseMs = pulse;
+                s.noisePx = 0.1;
+                s.southRate = c.southRate;
+                s.uneven = c.uneven;
+                int measured = 0;
+                int confirmed = 0;
+                for (unsigned int seed = 0; seed < 500; seed++)
+                {
+                    Outcome r = MeasureOn(s, seed);
+                    measured += r.m.result == Result::Valid;
+                    confirmed += r.reliable;
+                }
+                EXPECT_GE(measured, 450);
+                EXPECT_GE(confirmed, 0.97 * measured)
+                    << "south " << c.southRate << ", uneven " << c.uneven << ", " << backlash << " ms, pulse " << pulse;
+            }
 }

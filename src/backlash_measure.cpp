@@ -21,6 +21,9 @@ static const double MAX_SIGMA_STEPS = 0.5; // the worst uncertainty of a usable 
 // The least the distances of two pulses are taken to differ by, as a fraction of a step. A dozen steps cannot show that
 // a mount is more even than this, or that it moves South exactly as fast as North.
 static const double MIN_MOTION_SCATTER = 0.03;
+// How much faster or slower South may be than North, as a fraction, before the trial counts as missed. It adds up over
+// every South pulse, so with the steps of a leg it is far more than the backlash's own uncertainty.
+static const double MAX_SOUTH_RATE_DIFFERENCE = 0.05;
 static const double MAX_NEGATIVE_MS = 200.;
 static const double MAX_SIGMAS = 3.;
 
@@ -95,6 +98,8 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
         return m;
     }
     m.northRate = northStep / pulseMs;
+    m.northStep = northStep;
+    m.driftPerStep = driftPerStep;
 
     size_t steps = SteadyAt(south, northStep, driftPerStep);
     if (steps == 0)
@@ -102,6 +107,8 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
         m.result = Result::TooFewSouth;
         return m;
     }
+
+    m.steadyAt = steps;
 
     // the backlash is what is missing from the travel the same pulses gave going North
     double travel = south.front() - south[steps] + steps * driftPerStep;
@@ -118,6 +125,12 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
     m.sigmaPx = std::sqrt(variance);
     m.sigmaMs = m.sigmaPx / m.northRate;
 
+    // The trial makes up for the South pulses the backlash took, so a whole leg of them moves the star each way. Where
+    // it ends has the unevenness of them all in it, two measured positions and the error of the trial pulse.
+    double southSteps = static_cast<double>(south.size() - 1);
+    double endVariance = variance + scatter.motion * (northSteps + southSteps) + 2. * scatter.position;
+    m.trialMarginPx = MAX_SOUTH_RATE_DIFFERENCE * southSteps * northStep + MAX_SIGMAS * std::sqrt(endVariance);
+
     // it went clearly further South than the same pulses took it North
     bool negative = m.px / m.northRate < -std::max(MAX_NEGATIVE_MS, MAX_SIGMAS * m.sigmaMs);
     if (negative || m.sigmaPx > MAX_SIGMA_STEPS * northStep)
@@ -132,9 +145,27 @@ Measurement Measure(const std::vector<double>& north, const std::vector<double>&
     return m;
 }
 
-bool TrialMissed(double missPx, double tolerancePx, double sigmaPx)
+// Whether the star fell more than a step behind within two moves in a row, the trial pulse being the last one. A small
+// difference in rate adds up slowly over the leg; a mount that sticks loses it at once.
+static bool StuckAgain(const Measurement& m, const std::vector<double>& south, double trialEnd)
 {
-    return std::fabs(missPx) > std::max(tolerancePx, MAX_SIGMAS * sigmaPx);
+    double lagBefore = 0.;
+    for (size_t i = m.steadyAt + 1; i <= south.size(); i++)
+    {
+        const bool trial = i == south.size();
+        double travel = south[i - 1] - (trial ? trialEnd : south[i]) + m.driftPerStep;
+        double lag = (trial ? m.px : m.northStep) - travel;
+        if (lagBefore + lag > m.northStep)
+            return true;
+        lagBefore = lag;
+    }
+    return false;
+}
+
+bool TrialMissed(const Measurement& m, const std::vector<double>& south, double trialEnd, double missPx, double tolerancePx)
+{
+    double miss = std::fabs(missPx);
+    return miss > tolerancePx && (miss > m.trialMarginPx || StuckAgain(m, south, trialEnd));
 }
 
 } // namespace backlash_measure

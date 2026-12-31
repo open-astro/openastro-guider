@@ -685,17 +685,18 @@ void BacklashTool::MeasureFromLegs()
 
 // The trial pulses should have brought the star back to where the North moves began. A result that does not do that is
 // not reliable, whatever the reason: the mount may have stalled again after the steps it was measured on (#350).
-void BacklashTool::CheckTrial(double decDelta)
+void BacklashTool::CheckTrial(double decLocation)
 {
     double pixelScale = pFrame->GetCameraPixelScale();
     double driftPx = DriftPxSinceNorthStart();
-    double missPx = decDelta - driftPx;
-    bool missed = backlash_measure::TrialMissed(missPx, (double) TRIAL_TOLERANCE_AS / pixelScale, m_msmt.sigmaPx);
-    Debug.Write(wxString::Format("BLT: Trial backlash pulse ended %0.2f px (%0.1f a-s) %s of the start of the north moves, "
-                                 "drift of %0.2f px removed: %s\n",
-                                 fabs(missPx), fabs(missPx) * pixelScale,
-                                 missPx > 0. ? "north (under-shot)" : "south (over-shot)", driftPx,
-                                 missed ? "result is not reliable" : "result confirmed"));
+    double missPx = decLocation - m_markerPoint.Y - driftPx;
+    const double tolerancePx = TRIAL_TOLERANCE_AS / pixelScale;
+    bool missed = backlash_measure::TrialMissed(m_msmt, m_southBLSteps, decLocation, missPx, tolerancePx);
+    Debug.Write(wxString::Format(
+        "BLT: Trial backlash pulse ended %0.2f px (%0.1f a-s) %s of the start of the north moves, "
+        "drift of %0.2f px removed, up to %0.2f px allowed: %s\n",
+        fabs(missPx), fabs(missPx) * pixelScale, missPx > 0. ? "north (under-shot)" : "south (over-shot)", driftPx,
+        wxMax(m_msmt.trialMarginPx, tolerancePx), missed ? "result is not reliable" : "result confirmed"));
     if (missed)
         m_msmt.result = backlash_measure::Result::TrialMissed;
 }
@@ -939,7 +940,7 @@ void BacklashTool::DecMeasurementStep(const PHD_Point& currentCamLoc)
                 pFrame->ScheduleAxisMove(m_scope, SOUTH, pulse, MOVEOPTS_CALIBRATION_MOVE);
                 break;
             }
-            CheckTrial(decDelta);
+            CheckTrial(currMountLocation.Y);
             m_bltState = BLT_STATE_RESTORE;
             Debug.Write("BLT: moving to state=restore\n");
             m_stepCount = 0;
