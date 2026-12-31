@@ -103,12 +103,10 @@ static ga_math::Sample MakeGASample(const GuideStepInfo& info, double sampleSecs
     return s;
 }
 
-// Running polar alignment error estimate from the linear-fit dec drift rate
-static double GAPolarAlignError(const ga_math::Accumulator& stats, bool *decKnown)
+// Running polar alignment error estimate from the linear-fit dec drift rate, a lower bound
+static double GAPolarAlignError(const ga_math::Accumulator& stats)
 {
-    double declination = pPointingSource ? pPointingSource->GetDeclinationRadians() : UNKNOWN_DECLINATION;
-    *decKnown = declination != UNKNOWN_DECLINATION;
-    return ga_math::PolarAlignErrorArcmin(stats.DecDriftPxPerMin(), pFrame->GetCameraPixelScale(), *decKnown, declination);
+    return ga_math::PolarAlignErrorArcmin(stats.DecDriftPxPerMin(), pFrame->GetCameraPixelScale());
 }
 
 static wxString FormatResultCell(double pxVal, double asVal, const wxString& units1, const wxString& units2,
@@ -150,8 +148,7 @@ static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& s
         double combined = stats.TotalHighFreqRms();
         double maxRateRA = stats.MaxRaRatePxPerSec();
         double decDriftPerMin = stats.DecDriftPxPerMin();
-        bool decKnown;
-        double alignmentError = GAPolarAlignError(stats, &decKnown);
+        double alignmentError = GAPolarAlignError(stats);
 
         d->RA_HPF_RMS = FormatResultCell(rarms, rarms * pxscale, PX, ARCSEC);
         d->Dec_HPF_RMS = FormatResultCell(decrms, decrms * pxscale, PX, ARCSEC);
@@ -167,7 +164,7 @@ static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& s
             ? _(" ")
             : wxString::Format("%6.1f %s ", 1.3 * rarms / maxRateRA, SEC); // Will get revised when min-move is computed
         d->DecDriftRate = FormatResultCell(decDriftPerMin, decDriftPerMin * pxscale, PXPERMIN, ARCSECPERMIN);
-        d->PAError = wxString::Format("%s %.1f %s", decKnown ? "" : "> ", alignmentError, ARCMIN);
+        d->PAError = wxString::Format(">= %.1f %s", alignmentError, ARCMIN);
     }
 }
 
@@ -243,8 +240,7 @@ static ga_math::Recommendations ComputeGARecommendations(const ga_math::Accumula
     in.raHighFreqRms = stats.RaHighFreqRms();
     in.maxRaRatePxPerSec = stats.MaxRaRatePxPerSec();
     in.decDriftPxPerMin = stats.DecDriftPxPerMin();
-    bool decKnown;
-    in.polarAlignErrorArcmin = GAPolarAlignError(stats, &decKnown);
+    in.polarAlignErrorArcmin = GAPolarAlignError(stats);
     in.avgSnr = stats.AvgSnr();
     in.starHfd = pFrame->pGuider->PrimaryStar().HFD;
     in.currBinning = pCamera->GetBinning();
@@ -603,7 +599,6 @@ struct HeadlessGA
     bool hasFinalSnapshot = false;
     double finalPixelScale = 0.;
     double finalPaErrorArcmin = 0.;
-    bool finalPaLowerBound = false;
 
     ga_math::SessionStamp session; // profile and gear the run was measured with
 };
@@ -643,9 +638,7 @@ static void HeadlessGACallAfter(F fn)
 static void HeadlessGASnapshot()
 {
     s_ga.finalPixelScale = pFrame->GetCameraPixelScale();
-    bool decKnown = false;
-    s_ga.finalPaErrorArcmin = s_ga.stats.Count() > 1 ? GAPolarAlignError(s_ga.stats, &decKnown) : 0.;
-    s_ga.finalPaLowerBound = !decKnown;
+    s_ga.finalPaErrorArcmin = s_ga.stats.Count() > 1 ? GAPolarAlignError(s_ga.stats) : 0.;
     s_ga.hasFinalSnapshot = true;
 }
 
@@ -1084,17 +1077,7 @@ void GuidingAssistant::ApiGetStatus(ApiStatus *st)
         st->raMaxDriftPxSec = FiniteOrZero(stats.MaxRaRatePxPerSec());
         st->snr = FiniteOrZero(stats.AvgSnr());
         st->starMass = FiniteOrZero(stats.AvgMass());
-        if (ended)
-        {
-            st->polarAlignErrorArcmin = FiniteOrZero(s_ga.finalPaErrorArcmin);
-            st->polarAlignErrorIsLowerBound = s_ga.finalPaLowerBound;
-        }
-        else
-        {
-            bool decKnown;
-            st->polarAlignErrorArcmin = FiniteOrZero(GAPolarAlignError(stats, &decKnown));
-            st->polarAlignErrorIsLowerBound = !decKnown;
-        }
+        st->polarAlignErrorArcmin = FiniteOrZero(ended ? s_ga.finalPaErrorArcmin : GAPolarAlignError(stats));
     }
 
     if (s_ga.state == API_MEASURING_BACKLASH)

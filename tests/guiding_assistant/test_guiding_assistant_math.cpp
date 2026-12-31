@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -160,15 +161,42 @@ TEST(GuidingAssistantAccumulator, ResetClearsEverything)
 }
 
 // ---------------------------------------------------------------------------
-// Polar alignment error (Barrett): 3.8197 * |dec drift px/min| * scale / cos(dec)
+// Polar alignment error: 3.8093 * |dec drift px/min| * scale, at any declination
 // ---------------------------------------------------------------------------
 
 TEST(GuidingAssistantMath, PolarAlignmentErrorFromDecDrift)
 {
-    EXPECT_NEAR(PolarAlignErrorArcmin(1.0, 2.0, false, 0.0), 7.6394, 1e-9);
-    EXPECT_NEAR(PolarAlignErrorArcmin(-1.0, 2.0, false, 0.0), 7.6394, 1e-9); // sign-insensitive
-    // at dec 60 deg cos = 0.5 -> doubled
-    EXPECT_NEAR(PolarAlignErrorArcmin(1.0, 2.0, true, M_PI / 3.0), 15.2788, 1e-9);
+    EXPECT_NEAR(PolarAlignErrorArcmin(1.0, 2.0), 7.6186, 1e-9);
+    EXPECT_NEAR(PolarAlignErrorArcmin(-1.0, 2.0), 7.6186, 1e-9); // sign-insensitive
+}
+
+TEST(GuidingAssistantMath, PolarAlignmentErrorOfARotatedSkyIsTheSameAtEveryDec)
+{
+    // #345: dividing by cos(dec) doubled it at Dec 60 and made it almost 6x at Dec 80. The sky turns about the true
+    // pole (z); the mount's pole is 10' off, in the x-z plane, and it reads a star's Dec from its own pole. A 120 s
+    // run at each hour angle: the largest result is the error, and none is more than it.
+    const double trueErrorArcmin = 10.0;
+    const double tilt = trueErrorArcmin / 60.0 * M_PI / 180.0;
+    const double sidereal = 2.0 * M_PI / 86164.0905; // rad/s
+    const double pxScale = 3.87;
+    for (double decDeg : { -60.0, 0.0, 30.0, 60.0, 80.0 })
+    {
+        double const dec = decDeg * M_PI / 180.0;
+        double largest = 0.0;
+        for (int haDeg = 0; haDeg < 360; haDeg += 5)
+        {
+            Accumulator acc;
+            acc.Reset(2.0);
+            for (int i = 0; i <= 60; i++)
+            {
+                double const angle = haDeg * M_PI / 180.0 + sidereal * 2.0 * i;
+                double const mountDec = asin(sin(dec) * cos(tilt) + cos(dec) * cos(angle) * sin(tilt));
+                acc.AddSample(MakeSample(i, 2.0, 0.0, (mountDec - dec) * 180.0 / M_PI * 3600.0 / pxScale));
+            }
+            largest = std::max(largest, PolarAlignErrorArcmin(acc.DecDriftPxPerMin(), pxScale));
+        }
+        EXPECT_NEAR(largest, trueErrorArcmin, 0.02) << "Dec " << decDeg;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -741,13 +769,13 @@ TEST(GuidingAssistantFinite, DecDriftIsZeroWhileAllSamplesShareOneTime)
     ASSERT_EQ(acc.Count(), 3u);
     EXPECT_TRUE(std::isfinite(acc.DecDriftPxPerMin()));
     EXPECT_DOUBLE_EQ(acc.DecDriftPxPerMin(), 0.0);
-    EXPECT_TRUE(std::isfinite(PolarAlignErrorArcmin(acc.DecDriftPxPerMin(), 1.5, false, 0.0)));
+    EXPECT_TRUE(std::isfinite(PolarAlignErrorArcmin(acc.DecDriftPxPerMin(), 1.5)));
 }
 
 TEST(GuidingAssistantFinite, PolarAlignErrorIsZeroForNonFiniteInput)
 {
-    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(std::nan(""), 1.5, false, 0.0), 0.0);
-    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(1.0, std::numeric_limits<double>::infinity(), false, 0.0), 0.0);
+    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(std::nan(""), 1.5), 0.0);
+    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(1.0, std::numeric_limits<double>::infinity()), 0.0);
 }
 
 TEST(GuidingAssistantFinite, MinMoveStaysFiniteWithZeroTimeSpread)

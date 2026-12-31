@@ -105,7 +105,8 @@ running").
 - After ≥ 2 samples: `ra_drift_px_min`, `dec_drift_px_min` (linear-fit Dec drift), `ra_rms_px`, `dec_rms_px`
   (high-pass-filtered per-axis RMS — the seeing), `high_freq_rms_px` (their combined total), `ra_peak_px`,
   `dec_peak_px` (largest sample-to-sample moves), `ra_peak_peak_px`, `ra_max_drift_px_s`, `snr`, `star_mass`,
-  `polar_align_error_arcmin` and `polar_align_error_is_lower_bound` (declination unknown → dec 0 assumed).
+  `polar_align_error_arcmin` and `polar_align_error_is_lower_bound` (always true: one drift run sees the part of the
+  error that shows at its hour angle; it does not depend on the declination).
 - `backlash_status` (text, while `measuring_backlash`); `backlash_result` once the backlash test has ended: `valid`,
   `impaired` (the star ran out of room moving north, so `backlash_ms` is a lower bound — the dialog's
   `>= … ms (test impaired)`), or `aborted` (no usable result: the test failed, or was stopped by

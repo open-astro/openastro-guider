@@ -531,7 +531,7 @@ TEST(JsonRpcSchema, GuidingAssistantStatusMeasuring)
                           "\"ra_drift_px_min\":0.512,\"dec_drift_px_min\":-0.204,\"ra_rms_px\":0.311,\"dec_rms_px\":0.287,"
                           "\"high_freq_rms_px\":0.423,\"ra_peak_px\":0.9,\"dec_peak_px\":0.7,\"ra_peak_peak_px\":1.4,"
                           "\"ra_max_drift_px_s\":0.0213,\"snr\":35.2,\"star_mass\":12345,"
-                          "\"polar_align_error_arcmin\":1.0,\"polar_align_error_is_lower_bound\":false"
+                          "\"polar_align_error_arcmin\":1.0,\"polar_align_error_is_lower_bound\":true"
                           "},\"id\":1}";
     JsonParser p;
     ASSERT_TRUE(p.Parse(std::string(fixture)));
@@ -666,7 +666,7 @@ TEST(JsonRpcSchema, GuidingAssistantProgressEvent)
                           "\"ra_drift_px_min\":0.512,\"dec_drift_px_min\":-0.204,\"ra_rms_px\":0.311,\"dec_rms_px\":0.287,"
                           "\"high_freq_rms_px\":0.423,\"ra_peak_px\":0.9,\"dec_peak_px\":0.7,\"ra_peak_peak_px\":1.4,"
                           "\"ra_max_drift_px_s\":0.0213,\"snr\":35.2,\"star_mass\":12345,"
-                          "\"polar_align_error_arcmin\":1.0,\"polar_align_error_is_lower_bound\":false}";
+                          "\"polar_align_error_arcmin\":1.0,\"polar_align_error_is_lower_bound\":true}";
     JsonParser p;
     ASSERT_TRUE(p.Parse(std::string(fixture)));
     EXPECT_TRUE(string_is(child(p.Root(), "Event"), "GuidingAssistantProgress"));
@@ -682,7 +682,7 @@ TEST(JsonRpcSchema, GuidingAssistantDoneEvent)
                           "\"ra_drift_px_min\":0.512,\"dec_drift_px_min\":-0.204,\"ra_rms_px\":0.311,\"dec_rms_px\":0.287,"
                           "\"high_freq_rms_px\":0.423,\"ra_peak_px\":0.9,\"dec_peak_px\":0.7,\"ra_peak_peak_px\":1.4,"
                           "\"ra_max_drift_px_s\":0.0213,\"snr\":35.2,\"star_mass\":12345,"
-                          "\"polar_align_error_arcmin\":1.0,\"polar_align_error_is_lower_bound\":false,"
+                          "\"polar_align_error_arcmin\":1.0,\"polar_align_error_is_lower_bound\":true,"
                           "\"recommendations\":{\"min_move_ra_px\":0.2,\"min_move_dec_px\":0.3,"
                           "\"min_move_seeing_based\":true,\"exposure_s\":2.0,\"exposure_max_s\":4.0,\"messages\":[]}}";
     JsonParser p;

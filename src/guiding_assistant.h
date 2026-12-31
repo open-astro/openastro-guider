@@ -101,7 +101,7 @@ public:
         double snr = 0.;
         double starMass = 0.;
         double polarAlignErrorArcmin = 0.;
-        bool polarAlignErrorIsLowerBound = false; // declination unknown
+        bool polarAlignErrorIsLowerBound = true; // always: one drift run sees part of the error (#345)
         wxString backlashStatus; // backlash-test progress text
         wxString backlashResult; // "valid" / "impaired" / "aborted" once the backlash test has ended
         bool hasBacklash = false;

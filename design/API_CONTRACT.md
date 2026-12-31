@@ -1471,3 +1471,13 @@ After `cancelling: true` the build always fails and never completes:
 build that fails for any reason leaves them loaded. With `clear_existing` they used to go at the start.
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
+
+## 2026-12-31 — Guiding Assistant polar error and min-move (#344, #345, #352)
+
+No field is added, removed or renamed in `guiding_assistant_get_status` or the `GuidingAssistant…` events.
+
+- `polar_align_error_arcmin` is no longer divided by cos(Dec): it is the same at every declination, and lower than
+  before away from Dec 0 (half at Dec 60). `polar_align_error_is_lower_bound` is always `true`; it was `false` when
+  the mount reported a declination.
+- `min_move_dec_px` is capped at 1.25″ instead of falling back to the default for the image scale, so
+  `min_move_seeing_based` is `false` only when there was no measurement.
