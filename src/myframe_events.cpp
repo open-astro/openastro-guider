@@ -331,8 +331,8 @@ void MyFrame::OnExposeComplete(usImage *pNewFrame, bool err)
             bool stopping = !m_continueCapturing;
             // The camera the auto-reconnect brought back failed its first frame: that reconnect failed. A capture that
             // was to go on ends here, and the camera is disconnected below for the #104 retry. One that ends anyway (a
-            // single exposure, or a stop request that is pending) keeps the camera connected, for the next capture:
-            // the retry waits while a PA session is active (#340). A frame that a stop request cut short, and that did
+            // single exposure, or a stop request that is pending) keeps the camera connected, so the next capture can be
+            // taken at once and not after the retry's 15 s (#340). A frame that a stop request cut short, and that did
             // not fail by itself, proves nothing either way, and the server reads the camera as connected, so that one
             // confirms the reconnect.
             bool const cutShort = m_exposureStopRequested && captureFailure.Empty();

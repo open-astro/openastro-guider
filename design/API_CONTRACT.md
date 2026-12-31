@@ -1476,6 +1476,19 @@ build that fails for any reason leaves them loaded. With `clear_existing` they u
 
 ARA call sites: the cancel of the dark builds (openastro-ara#2321).
 
+## 2026-12-31 — the camera reconnects during a PA session (#371, amends #104)
+
+No new method, field or event. The background connect retry no longer waits for a `set_pa_session` lease to end when the
+device is the camera: it tries between exposures, on its usual schedule, and sends `EquipmentReconnected{camera}` when the
+camera is back. Until then `capture_single_frame` is refused with "cannot capture single frame when camera is not
+connected". The mount and the rotator wait for the end of the lease as before, and `set_connected` is still refused. A
+camera the user disconnected is not retried.
+
+ARA: no code change needed. Since openastro-ara#2334 it ends the lease while it waits for a dropped guide camera and takes
+it again afterwards, because the guider did not look for the camera during one. That keeps working. An ARA without that
+change now gets its camera back during the lease too, but a drop while its first pictures are solved still ends the
+routine: it asks three times without a delay, and the first retry comes after 15 s.
+
 ## 2026-12-31 — the last frame of a capture during a full pause (#370)
 
 No new method, field or event. During a pause with type `full` the frames of a loop or of guiding are dropped, as before,
@@ -1506,7 +1519,7 @@ No new method, field or event. A `capture_single_frame` whose frame after a came
   during a PA session. `EquipmentReconnected{camera}` follows with the next good frame, just before that frame's events.
 - That is for a frame that fails with the camera still there, such as Alpaca 1280. A frame that fails because the camera
   is gone again (NotConnected, a refused connection, a capture timeout) disconnects it as in #243, with the reason
-  without the failure text, and the #104 retry connects it, after the PA session when there is one.
+  without the failure text, and the #104 retry connects it.
 - A frame that comes or fails while guiding is paused with `full` counts too: `EquipmentReconnected` is sent during the
   pause, or no longer sent when the next frame is cut short by a stop.
 - If the client disconnects the camera instead, and connecting it again fails, the #104 retry sends that
