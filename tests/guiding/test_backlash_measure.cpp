@@ -234,6 +234,40 @@ TEST(BacklashMeasure, StallAfterTwoGoodStepsIsCounted)
     EXPECT_TRUE(r.reliable);
 }
 
+// A later stall shorter than a step does not fail the trial, so it must not get into South's rate: that read 313 ms
+TEST(BacklashMeasure, ALaterShortStallDoesNotLowerTheResult)
+{
+    for (int pulse : { 750, 1000 })
+        for (double stall : { 500., 700. })
+            for (int stallAfter : { 3, 5, 6 })
+                for (double noise : { 0., 0.1 })
+                {
+                    Scenario s;
+                    s.backlashMs = 600.;
+                    s.pulseMs = pulse;
+                    s.noisePx = noise;
+                    s.stallAfter = stallAfter;
+                    s.stallMs = stall;
+                    double sum = 0.;
+                    int reliable = 0;
+                    int below3 = 0;
+                    for (int seed = 0; seed < 1000; seed++)
+                    {
+                        Outcome r = MeasureOn(s, seed);
+                        if (!r.reliable)
+                            continue;
+                        reliable++;
+                        sum += r.m.ms;
+                        below3 += r.m.ms < s.backlashMs - 3. * r.m.sigmaMs;
+                    }
+                    SCOPED_TRACE(testing::Message() << "pulse " << pulse << ", stall " << stall << " ms after " << stallAfter
+                                                    << ", noise " << noise << ", reliable " << reliable);
+                    ASSERT_GT(reliable, 0);
+                    EXPECT_GT(sum / reliable, s.backlashMs - 40.);
+                    EXPECT_LE(below3, 0.015 * reliable);
+                }
+}
+
 TEST(BacklashMeasure, LaterStallFailsTheTrial)
 {
     // the night in #350: 870 ms measured, then the mount stuck again and the trial ended 4.2 px short
