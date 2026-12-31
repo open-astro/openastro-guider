@@ -55,6 +55,8 @@ RA periodic error in simulated time, seeing and per-frame noise (PHYSICS_FAKE_AR
   clouds         /fake/clouds hides the stars for 5 frames: 5 StarLost, each "Star lost - low SNR" or "Star lost -
                  low mass" (no star found), LostLock or Guiding meanwhile, guiding not stopped, and GuideSteps
                  again from the first clear frame
+  thin-cloud     /fake/clouds dims the star to a sixth for 70 frames, hides it for 5, then clears (#342): no StarLost
+                 "mass changed" after it; a brighter star that appears 10 px away is rejected with that
   one-way-dec    Dec guide mode South (the one correcting the fake's drift), the star moved 3 px the way only North
                  pulses correct, guide without recalibration: Status 0 with North pulses against the mode, and no
                  North pulse after a South one
@@ -391,6 +393,11 @@ CLOUD_DIM = 1e6
 # pixel at all is over the threshold (low mass). Not "mass changed" (7), which needs a star found, and not a
 # camera error, which has no ErrorCode.
 NO_STAR_ERRORS = {2: "Star lost - low SNR", 3: "Star lost - low mass"}
+MASS_CHANGED = 7
+# thin cloud (#342): the star stays visible, for over half of the mass check's 45 s window
+THIN_CLOUD_FRAMES = 70
+THIN_CLOUD_DIM = 6
+NEIGHBOUR_FLUX = 120000
 # the abort list of a guide request that must succeed
 GUIDE_FAILURES = ("CalibrationFailed", "GuidingStopped", "LoopingExposuresStopped", "EquipmentDisconnected")
 
@@ -1842,6 +1849,52 @@ def scenario_clouds(cli, fake, args):
             f"{resumed[0].get('Frame')}")
 
 
+def scenario_cloud_clears(cli, fake, args):
+    """#342: thin cloud for long enough that the mass check's median is the dimmed star's, a few frames with no star,
+    then a clear sky: the star is back at six times the brightness, and is guided on at once. It was reported lost
+    ("mass changed", ErrorCode 7) for about 20 s. A brighter star that comes into the search region is still not taken
+    for the guide star."""
+    expect(cli.call("get_app_state") == "Guiding", "not guiding before the thin cloud")
+
+    def clouds_left():
+        return fake.request("GET", "/fake/state")["clouds"]["frames"]
+
+    def wait_clouds():
+        deadline = time.time() + 120
+        while clouds_left() > 0:
+            expect(time.time() < deadline, "the clouds are not over after 120 s")
+            time.sleep(0.05)
+
+    fake.clouds(THIN_CLOUD_FRAMES, THIN_CLOUD_DIM)
+    wait_clouds()
+    fake.clouds(CLOUD_FRAMES, CLOUD_DIM)
+    wait_clouds()
+    clear = cli.mark()
+    steps = cli.wait_events(clear, "GuideStep", count=20, timeout=60, abort_on=GUIDE_FAILURES)
+    lost = cli.events_since(clear, ("StarLost",))
+    changed = [e for e in lost if e.get("ErrorCode") == MASS_CHANGED]
+    expect(not changed, f"{len(changed)} 'mass changed' StarLost after the cloud cleared, the first "
+                        f"{strip(changed[0]) if changed else ''}")
+    gone = [e for e in lost if e.get("ErrorCode") in NO_STAR_ERRORS]
+    expect(len(gone) <= 1, f"{len(gone)} frames without a star after the cloud cleared, expected at most the last clouded one")
+
+    # a brighter star, not moving with the field, inside the search region
+    lock = cli.call("get_lock_position")
+    start = cli.mark()
+    fake.request("PUT", "/fake/decoy", {"x": lock[0] + 10, "y": lock[1] + 1, "flux": NEIGHBOUR_FLUX})
+    try:
+        rejected = cli.wait_events(start, "StarLost", count=3, timeout=30, abort_on=GUIDE_FAILURES)
+    finally:
+        fake.request("PUT", "/fake/decoy", {"clear": "true"})
+    expect(all(e.get("ErrorCode") == MASS_CHANGED for e in rejected), f"a brighter neighbour: {[strip(e) for e in rejected]}")
+    far = [e for e in cli.events_since(start, ("GuideStep",)) if math.hypot(e["dx"], e["dy"]) > 3]
+    expect(not far, f"guided on the neighbour: {strip(far[0]) if far else ''}")
+    after = cli.mark()
+    cli.wait_events(after, "GuideStep", count=5, timeout=60, abort_on=GUIDE_FAILURES)
+    return (f"{len(steps)} GuideSteps after the cloud, {len(lost)} StarLost, none 'mass changed'; a brighter neighbour "
+            f"at 10 px rejected in {len(rejected)} frames, then guiding again")
+
+
 def scenario_one_way_dec_start(cli, fake, args):
     """A guide start with a one-direction Dec guide mode and the star on the side that mode never corrects (RC51
     2026-12-17: North only, the calibration ended 2.8 px on the South side, and the star sat there until the drift
@@ -1959,6 +2012,7 @@ def lane_steps(lane, step, cli, fake, args, ctx):
             lambda: scenario_calibration_truth(cli, fake, args)):
         step(f"dither {DITHER_AMOUNT} px and settle", lambda: scenario_dither_and_settle(cli, fake, args))
         step(f"clouds for {CLOUD_FRAMES} frames while guiding", lambda: scenario_clouds(cli, fake, args))
+        step("thin cloud clears while guiding (#342)", lambda: scenario_cloud_clears(cli, fake, args))
         step("a one-direction Dec start on the wrong side settles",
              lambda: scenario_one_way_dec_start(cli, fake, args))
 

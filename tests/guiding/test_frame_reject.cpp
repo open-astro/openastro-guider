@@ -9,11 +9,16 @@
 #include <gtest/gtest.h>
 
 #include "frame_reject.h"
+#include "star/synthetic_star.h"
+#include "star_find_core.h"
 
+#include <algorithm>
+#include <cmath>
 #include <random>
 #include <string>
 #include <vector>
 
+using frame_reject::BrighterStarCheck;
 using frame_reject::DistanceChecker;
 using frame_reject::GuiderStatus;
 using frame_reject::MassChecker;
@@ -245,6 +250,208 @@ TEST(MassChecker, ResetForgetsTheMarks)
     EXPECT_EQ(mc.Count(), 0u);
     EXPECT_DOUBLE_EQ(mc.HighMass(), 0.);
     EXPECT_DOUBLE_EQ(mc.LowMass(), 9e99);
+}
+
+// --- BrighterStarCheck (#342): on top of MassChecker, as GuiderMultiStar::UpdateCurrentPosition uses it ---
+
+namespace
+{
+// Frames of one star, 2 s apart. rejected is what the guider drops, byMass what CheckMass alone would drop
+struct StarRun
+{
+    MassChecker mc;
+    BrighterStarCheck check;
+    int64_t t = kT0;
+    int rejected = 0;
+    int byMass = 0;
+
+    bool Frame(double mass, double moved)
+    {
+        double limits[4] = {};
+        bool const mass_ = mc.CheckMass(mass, 0.5, limits);
+        bool const same = check.IsGuideStar(mass_, mass, limits, moved); // for every frame
+        bool const drop = mass_ && !same;
+        byMass += mass_;
+        rejected += drop;
+        mc.AppendData(mass, t);
+        t += kFrameMs;
+        return !drop;
+    }
+    void Frames(int n, double mass, double moved)
+    {
+        for (int i = 0; i < n; i++)
+            Frame(mass, moved);
+    }
+    void NoStar(int n)
+    {
+        t += n * kFrameMs;
+        check.Reset();
+    }
+    void Count() { rejected = byMass = 0; }
+};
+} // namespace
+
+TEST(BrighterStarCheck, TheGuideStarIsNotLostWhenCloudClears)
+{
+    StarRun run;
+    run.Frames(20, 1000, 0.3);
+    run.Frames(30, 200, 0.3); // thin cloud, for longer than the median lasts
+    run.NoStar(5);
+    run.Count();
+    run.Frames(20, 1000, 0.3);
+    EXPECT_EQ(run.rejected, 0);
+    EXPECT_EQ(run.byMass, 9); // the fault: 18 s of a clear star reported as lost
+}
+
+TEST(BrighterStarCheck, SlowClearing)
+{
+    StarRun run;
+    run.Frames(20, 1000, 0.3);
+    run.Frames(30, 200, 0.3);
+    run.Count();
+    for (int i = 0; i <= 30; i++)
+        run.Frame(200 + 800 * i / 30.0, 0.3);
+    run.Frames(20, 1000, 0.3);
+    EXPECT_EQ(run.rejected, 0);
+    EXPECT_GT(run.byMass, 5);
+}
+
+TEST(BrighterStarCheck, GuidingStartedInCloud)
+{
+    // brighter than it has been at all: one frame is dropped, the next is the same star again
+    StarRun run;
+    run.Frames(30, 200, 0.3);
+    run.Count();
+    run.Frames(20, 1000, 0.3);
+    EXPECT_EQ(run.rejected, 1);
+    EXPECT_GT(run.byMass, 5);
+}
+
+TEST(BrighterStarCheck, AnotherStarIsStillRejected)
+{
+    for (double moved : { 3.01, 4.1, 13.0 })
+    {
+        StarRun afterCloud;
+        afterCloud.Frames(20, 1000, 0.3);
+        afterCloud.Frames(30, 200, 0.3);
+        afterCloud.NoStar(5);
+        afterCloud.Count();
+        afterCloud.Frames(20, 1000, moved);
+        EXPECT_EQ(afterCloud.rejected, afterCloud.byMass) << moved;
+        EXPECT_EQ(afterCloud.rejected, 9) << moved;
+
+        StarRun clear;
+        clear.Frames(20, 1000, 0.3);
+        clear.Count();
+        clear.Frames(20, 2000, moved);
+        EXPECT_EQ(clear.rejected, clear.byMass) << moved;
+        EXPECT_GT(clear.rejected, 5) << moved;
+    }
+}
+
+TEST(BrighterStarCheck, AFlashOfOneFrameInAClearSkyIsStillRejected)
+{
+    StarRun run;
+    run.Frames(20, 1000, 0.3);
+    for (int i = 0; i < 5; i++)
+    {
+        EXPECT_FALSE(run.Frame(3000, 2.5));
+        EXPECT_TRUE(run.Frame(1000, 0.3));
+        EXPECT_TRUE(run.Frame(1000, 0.3));
+    }
+}
+
+TEST(BrighterStarCheck, AFlashIsStillRejectedAfterOneBeforeFramesWithoutAStar)
+{
+    StarRun run;
+    run.Frames(20, 1000, 0.3);
+    EXPECT_FALSE(run.Frame(3000, 2.5));
+    run.NoStar(3);
+    EXPECT_FALSE(run.Frame(3000, 2.5));
+    EXPECT_TRUE(run.Frame(1000, 0.3));
+}
+
+TEST(BrighterStarCheck, ADimmerStarIsStillRejected)
+{
+    StarRun run;
+    run.Frames(20, 1000, 0.3);
+    run.Count();
+    run.Frames(20, 400, 0.2);
+    EXPECT_EQ(run.rejected, run.byMass);
+    EXPECT_GT(run.rejected, 5);
+}
+
+TEST(BrighterStarCheck, Limits)
+{
+    double const limits[4] = { 100, 200, 1500, 400 };
+    BrighterStarCheck c;
+    EXPECT_FALSE(c.IsGuideStar(false, 1000, limits, 0.3)); // nothing was rejected
+    EXPECT_TRUE(c.IsGuideStar(true, 1000, limits, 3.0));
+    EXPECT_FALSE(c.IsGuideStar(true, 1000, limits, 3.01));
+    EXPECT_FALSE(c.IsGuideStar(true, 200, limits, 0.3)); // the median itself is not brighter
+    // over the high limit only after a frame that was brighter too, and Reset forgets that frame
+    EXPECT_FALSE(c.IsGuideStar(true, 1501, limits, 0.3));
+    EXPECT_TRUE(c.IsGuideStar(true, 1501, limits, 0.3));
+    c.Reset();
+    EXPECT_FALSE(c.IsGuideStar(true, 1501, limits, 0.3));
+}
+
+TEST(BrighterStarCheck, WithAutoExposureTheLimitsAreMasses)
+{
+    // CheckMass compares mass / exposure and hands the limits back as masses
+    MassChecker mc;
+    mc.SetExposure(1000, true);
+    int64_t t = kT0;
+    double limits[4] = {};
+    Feed(mc, 1000, 20, &t);
+    ASSERT_FALSE(mc.CheckMass(1000, 0.5, limits)); // it has seen the clear star
+    Feed(mc, 200, 20, &t);
+    mc.SetExposure(4000, true);
+    ASSERT_TRUE(mc.CheckMass(4000, 0.5, limits));
+    EXPECT_TRUE(BrighterStarCheck().IsGuideStar(true, 4000, limits, 0.3));
+}
+
+TEST(BrighterStarCheck, ABrighterNeighbourIsFoundFurtherAwayThanTheLimit)
+{
+    // The real star finder on a guide star with a brighter one beside it. The field moves until the neighbour comes into
+    // the search region. When that makes the found star over 1.5 times brighter, which CheckMass rejects, it is
+    // further from the last position than the limit. At the smallest region (7 px) that holds for a field that moves up
+    // to 3 px between two frames; a jump of 5.5 px can bring a neighbour from 9 px away to within the limit there
+    constexpr int SIZE = 120;
+    double nearest = 1e9;
+    int taken = 0;
+    for (int region : { 7, 10, 15 })
+        for (double sigma : { 1.0, 1.5, 2.5, 4.0 })
+            for (double ratio : { 1.2, 1.5, 3.0, 10.0, 30.0 })
+                for (double distance = region - 1.0; distance <= region + 10.0; distance += 0.5)
+                {
+                    auto find = [&](double shift)
+                    {
+                        synth::Frame f(SIZE, SIZE, 800.0);
+                        synth::AddStar(f, 60.0 - shift, 60.0, sigma, 20000.0);
+                        synth::AddStar(f, 60.0 - shift + distance, 60.0, sigma, 20000.0 * ratio);
+                        std::vector<unsigned short> const px = synth::Quantize(f);
+                        star_find::StarImage im;
+                        im.data = px.data();
+                        im.width = im.height = SIZE;
+                        return star_find::FindStar(im, 60, 60, region, star_find::Mode::Centroid, 0.0, 99.0, 0);
+                    };
+                    star_find::Output const before = find(0.0);
+                    if (!before.found || std::fabs(before.x - 60.0) > 1.0)
+                        continue; // the neighbour is found from the start: it is the guide star
+                    for (double shift = 0.25; shift <= (region < 15 ? 3.0 : 6.0); shift += 0.25)
+                    {
+                        star_find::Output const o = find(shift);
+                        if (!o.found || o.mass <= 1.5 * before.mass)
+                            continue;
+                        ++taken;
+                        nearest = std::min(nearest, std::hypot(o.x - before.x, o.y - before.y));
+                    }
+                }
+    EXPECT_GT(taken, 100);
+    EXPECT_GT(nearest, frame_reject::SAME_STAR_MAX_PX);
+    RecordProperty("nearest_milli_px", static_cast<int>(1000 * nearest));
+    RecordProperty("taken", taken);
 }
 
 // --- DistanceChecker ---

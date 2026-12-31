@@ -796,7 +796,10 @@ seeing) also pins, with no API change:
   `ErrorCode` 2 with `Status` "Star lost - low SNR", or `ErrorCode` 3 with "Star lost - low mass"
   (not 7, "Star lost - mass changed", which a star found but too faint gives, and not a camera
   error, which has no `ErrorCode`); `get_app_state` `LostLock` (or `Guiding`) meanwhile, no
-  `GuidingStopped`, and a `GuideStep` on the first frame with the star again.
+  `GuidingStopped`, and a `GuideStep` on the first frame with the star again. Since #342 a star that comes back
+  brighter than the last frames, within 3 px of where it was last, is a `GuideStep` too and not `ErrorCode` 7
+  (single frames can still be 7, more than once while the sky clears slowly, when it is brighter than it has been since
+  it was selected or the exposure was last changed).
 
 ARA: no code change. It waits for `SettleDone` as the end of the request, which this pins.
 
