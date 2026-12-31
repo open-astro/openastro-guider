@@ -750,15 +750,11 @@ static double GetRAGuideRate(const Mount *mount)
     CalibrationDetails calDetails;
     mount->LoadCalibrationDetails(&calDetails);
 
-    double guide_speed = 1.0; // normalized to 15 a-s per second
-                              // 1.0 means 15 a-s/sec,
-                              // 0.5 means 7.5 a-s/sec, etc.
+    double guide_speed = 1.0; // a multiple of the sidereal rate
 
     if (calDetails.raGuideSpeed != -1.0)
     {
-        // raGuideSpeed is stored in a-s per hour.
-        // We want to normalize relative to the sidereal 15 a-s per second.
-        guide_speed = 3600.0 * calDetails.raGuideSpeed / 15.0; // normalize!
+        guide_speed = image_scale::SiderealRateFromGuideSpeed(calDetails.raGuideSpeed); // degrees per second
     }
 
     // the guide rate here is normalized to seconds and adjusted for the speed

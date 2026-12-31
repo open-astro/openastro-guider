@@ -1519,3 +1519,18 @@ star's drift out, and the Dec ones from the North leg less that drift.
 - The guide log's "West calibration complete" line comes after the East steps, with the values stored.
 
 ARA: no code change. The new `Reason` is one more failed calibration.
+
+## 2026-12-31 — a Dec backlash result its own trial does not confirm is `aborted` (#350)
+
+No new method, field or value. The backlash test read too low, and reported a result as `valid` although its trial
+pulse had just missed.
+
+- A test whose trial pulses end more than 2 arc-sec (and more than 3 sigma) from where the North moves began now ends
+  with `state` `done` and `backlash_result` `aborted`, in `guiding_assistant_get_status` and `GuidingAssistantDone`.
+  As for any aborted test there is then no `backlash_ms`, `backlash_sigma_ms` or `backlash_px`, and `recommendations`
+  has no `dec_backlash_ms`; `guiding_assistant_apply` `["dec_backlash"]` fails with code 1.
+- A result with an uncertainty over half a pulse is `aborted` too.
+- `backlash_ms` is higher than before for the same mount (300 ms where it said 75), and `backlash_sigma_ms` larger.
+
+ARA: no code change; it applies the compensation only when `recommendations.dec_backlash_ms` is there. It should not
+take a finished assistant run without a backlash value for an error.

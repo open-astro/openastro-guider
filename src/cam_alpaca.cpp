@@ -839,10 +839,7 @@ bool CameraAlpaca::Capture(usImage& img, const CaptureParams& captureParams)
     {
         binning_changed = true;
         takeSubframe = false; // subframe may be out of bounds now
-        if (HwBinning == 1)
-            FrameSize.Set(m_maxSize.x, m_maxSize.y);
-        else
-            FrameSize = UNDEFINED_FRAME_SIZE; // we don't know the binned size until we get a frame
+        FrameSize = UNDEFINED_FRAME_SIZE; // we don't know the size at this binning until we get a frame
     }
 
     if (takeSubframe && FrameSize == UNDEFINED_FRAME_SIZE)
