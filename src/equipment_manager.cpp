@@ -407,6 +407,8 @@ void EquipmentManager::HandleImageScaleChange()
 void EquipmentManager::SendReconnected(GearDevice dev)
 {
     Debug.Write(wxString::Format("connect retry: EquipmentReconnected %s\n", GearDeviceName(dev)));
+    if (dev == GearDevice::Camera)
+        pFrame->m_cameraReconnect.Clear(); // this is the one a failed auto-reconnect owed (#340)
     EvtServer.NotifyEquipmentReconnected(GearDeviceName(dev));
 }
 
@@ -1024,6 +1026,8 @@ void EquipmentManager::ForgetDevice(GearDevice dev)
         Debug.Write(wxString::Format("connect retry: the %s selection changed; no more attempts\n", GearDeviceName(dev)));
     CancelProbeFor(dev);
     m_connectRetry.Forget(dev);
+    if (dev == GearDevice::Camera)
+        pFrame->m_cameraReconnect.Clear(); // owed for the camera that is no longer selected (#340)
     m_lastConnectError[DeviceIndex(dev)].clear();
     m_retryDeferral[DeviceIndex(dev)].clear();
 }

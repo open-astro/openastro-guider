@@ -499,7 +499,7 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
 
     // check for saturation
     unsigned int mx;
-    if (img.raw)
+    if (img.raw && mode != Mode::Peak) // Peak mode has no brightest pixels to look up
     {
         // A dark was subtracted, so a full pixel no longer reads full, and full pixels no longer read the same (#355).
         // The brightest pixels are judged as they were captured. A 0 has no position: none are collected in Peak mode

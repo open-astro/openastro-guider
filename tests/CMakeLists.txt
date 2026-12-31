@@ -550,6 +550,18 @@ set_property(TARGET test_capture_cleanup PROPERTY FOLDER "Unit tests")
 add_test(NAME test_capture_cleanup COMMAND test_capture_cleanup)
 
 ############################################################################
+# test_camera_reconnect  --  camera_reconnect.h: whether a camera reconnect
+# made during a capture ends in EquipmentReconnected or
+# EquipmentReconnectFailed, by the frames after it (#243, #340). std-only.
+############################################################################
+add_executable(test_camera_reconnect
+  ${PHD_TESTS_DIR}/capture/test_camera_reconnect.cpp
+)
+target_link_libraries(test_camera_reconnect PRIVATE phd_test_common)
+set_property(TARGET test_camera_reconnect PROPERTY FOLDER "Unit tests")
+add_test(NAME test_camera_reconnect COMMAND test_camera_reconnect)
+
+############################################################################
 # test_capture_failure  --  capture_failure.cpp: the reason a failed capture
 # reports to clients (SingleFrameComplete / SettleDone / dark-build error /
 # Alert), built from the failed Alpaca call or the driver's alert (#97), and
