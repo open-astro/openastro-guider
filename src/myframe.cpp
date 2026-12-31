@@ -1379,6 +1379,8 @@ void MyFrame::NotifyGuidingStarted()
     m_guidingStarted = wxDateTime::UNow();
     m_guidingElapsed.Start();
     m_frameCounter = 0;
+    if (pGuideHistory)
+        pGuideHistory->ResetRms();
 
     if (pMount)
         pMount->NotifyGuidingStarted();

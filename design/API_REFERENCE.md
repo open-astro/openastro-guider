@@ -103,9 +103,9 @@ running").
 - `state`: `idle` (never run — no other fields) · `measuring` · `measuring_backlash` · `done` · `failed`.
 - `duration_s`, `measure_backlash`, `elapsed_s` (sampling time, from the first sample), `samples`, `pixel_scale` ("/px).
 - After ≥ 2 samples: `ra_drift_px_min`, `dec_drift_px_min` (linear-fit Dec drift), `ra_rms_px`, `dec_rms_px`
-  (high-pass-filtered per-axis RMS — the seeing), `high_freq_rms_px` (their combined total), `ra_peak_px`,
-  `dec_peak_px` (largest sample-to-sample moves), `ra_peak_peak_px`, `ra_max_drift_px_s`, `snr`, `star_mass`,
-  `polar_align_error_arcmin` and `polar_align_error_is_lower_bound` (always true: one drift run sees the part of the
+  (per-axis random movement from frame to frame — the seeing, at its true size at every exposure), `high_freq_rms_px` (their combined total), `ra_peak_px`,
+  `dec_peak_px` (largest sample-to-sample moves), `ra_peak_peak_px`, `ra_max_drift_px_s` (the steepest
+  line through a minute of samples), `snr`, `star_mass`, `polar_align_error_arcmin` and `polar_align_error_is_lower_bound` (always true: one drift run sees the part of the
   error that shows at its hour angle; it does not depend on the declination).
 - `backlash_status` (text, while `measuring_backlash`); `backlash_result` once the backlash test has ended: `valid`,
   `impaired` (the star ran out of room moving north, so `backlash_ms` is a lower bound — the dialog's
@@ -116,7 +116,8 @@ running").
 - `recommendations` (when `done`): `min_move_ra_px`, `min_move_dec_px`, `min_move_seeing_based` (false = there
   were no samples to measure from and the default min-move for the image scale was used; the Dec advice is at most
   1.25″), `exposure_s` / `exposure_max_s` (the
-  recommended exposure range), `drift_limiting_exposure_s`?, `dec_backlash_ms`? (only when compensation is worth
+  recommended exposure range), `drift_limiting_exposure_s`? (left out when the RA drift is not significant: the
+  exposure is not limited by drift), `dec_backlash_ms`? (only when compensation is worth
   applying), `dec_guide_mode`? (`"North"`/`"South"` — only when the backlash is too large to compensate),
   `dec_algorithm`? (`"Lowpass2"`), and `messages` — the dialog's recommendation texts `[{id, text}]` in display order
   (`id` ∈ `Exp`, `Bin`, `Cal`, `Star`, `PA`, `StarHFD`, `RAMinMove`, `DecMinMove`, `BLT`, `DecAlgo`).
@@ -162,7 +163,7 @@ without `recommendations`; `GuidingAssistantDone` — once at the end (`state` `
 | `set_dither_settings` | `ScaleFactor`, `RaOnly` (either optional) | **(Batch A)** Set default dither scale / RA-only. |
 | `get_guide_output_enabled` | — | Whether guide output (corrections) is enabled. |
 | `set_guide_output_enabled` | `enabled` (bool) | Enable/disable sending guide corrections. |
-| `get_guide_history` | `max_points` (1–400, default 200) | Guide-step history + summary stats from the guider's guide history (for clients that poll instead of reading the event stream): `{pixel_scale, stats {n, rms_ra, rms_dec, rms_tot, osc_index, ra_peak, dec_peak, star_lost, ra_limited, dec_limited}, points [{t (ms epoch, integer), dx, dy, ra, dec (px), ra_dur, dec_dur (ms), ra_dir, dec_dir, mass, snr}]}`; `ra_dir` / `dec_dir` are `"N"`, `"S"`, `"E"`, `"W"`, or `""` when the axis had no pulse (#133). |
+| `get_guide_history` | `max_points` (1–400, default 200) | Guide-step history + summary stats from the guider's guide history (for clients that poll instead of reading the event stream): `{pixel_scale, stats {n, rms_ra, rms_dec, rms_tot, osc_index, ra_peak, dec_peak, star_lost, ra_limited, dec_limited}, points [{t (ms epoch, integer), dx, dy, ra, dec (px), ra_dur, dec_dur (ms), ra_dir, dec_dir, mass, snr}]}`; `ra_dir` / `dec_dir` are `"N"`, `"S"`, `"E"`, `"W"`, or `""` when the axis had no pulse (#133). `rms_*` and `*_peak` start over at a guiding start and at the end of a Guiding Assistant run; the points and counts stay (#354). |
 | `get_mount_options` | — | **(Batch C)** `{AssumeOrthogonal, CalFlipRequiresDecFlip, StopGuidingWhenSlewing}`. |
 | `set_mount_options` | `AssumeOrthogonal`?, `CalFlipRequiresDecFlip`?, `StopGuidingWhenSlewing`? (bool) | **(Batch C)** Set the mount behaviour flags (all optional). |
 | `get_backlash_comp` | — | **(Batch C)** `{Enabled, PulseWidth, Floor, Ceiling}` (ms) for declination backlash compensation. |

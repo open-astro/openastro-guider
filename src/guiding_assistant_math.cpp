@@ -46,6 +46,46 @@ double FiniteOrZero(double v)
     return std::isfinite(v) ? v : 0.0;
 }
 
+static const double MAX_SAMPLE_GAP = 30.; // seconds; samples further apart than this do not follow on each other
+
+static bool FollowsOn(double prevTime, double time)
+{
+    return time >= prevTime && time - prevTime <= MAX_SAMPLE_GAP;
+}
+
+void SeeingRms::AddSample(double time, double pos)
+{
+    if (m_held > 0 && !FollowsOn(m_time[m_held - 1], time))
+        m_held = 0;
+    if (m_held < 2)
+    {
+        m_time[m_held] = time;
+        m_pos[m_held] = pos;
+        ++m_held;
+        return;
+    }
+    double const span = time - m_time[0];
+    if (span > 0.)
+    {
+        // The middle sample against the line through the other two. With noise sigma on each sample the difference has
+        // sigma^2 * (1 + w0^2 + w1^2), 1.5 sigma^2 when they are evenly spaced
+        double const w1 = (m_time[1] - m_time[0]) / span;
+        double const w0 = 1. - w1;
+        double const diff = m_pos[1] - (w0 * m_pos[0] + w1 * pos);
+        m_sumSq += diff * diff / (1. + w0 * w0 + w1 * w1);
+        ++m_count;
+    }
+    m_time[0] = m_time[1];
+    m_pos[0] = m_pos[1];
+    m_time[1] = time;
+    m_pos[1] = pos;
+}
+
+double SeeingRms::Rms() const
+{
+    return m_count ? sqrt(m_sumSq / m_count) : 0.;
+}
+
 Accumulator::Accumulator()
 {
     Reset(1.0);
@@ -54,51 +94,58 @@ Accumulator::Accumulator()
 void Accumulator::Reset(double exposureSecs)
 {
     double lp_cutoff = std::max(6.0, 3.0 * exposureSecs);
-    double hp_cutoff = 1.0;
 
-    m_hpfRAStats.ClearAll();
     m_lpfRAStats.ClearAll();
-    m_hpfDecStats.ClearAll();
+    m_raSeeing.Reset();
+    m_decSeeing.Reset();
     m_decAxisStats.ClearAll();
     m_raAxisStats.ClearAll();
-    m_raHPF = HighPassFilter(hp_cutoff, exposureSecs);
+    m_raWindow.ClearAll();
     m_raLPF = LowPassFilter(lp_cutoff, exposureSecs);
-    m_decHPF = HighPassFilter(hp_cutoff, exposureSecs);
     m_startTime = 0.0;
     m_startRa = m_lastRa = 0.0;
     m_lastTime = 0.0;
     m_maxRateRA = 0.0;
+    m_maxRateSpan = 0.0;
+    m_maxRateCount = 0;
     m_sumSNR = m_sumMass = 0.0;
 }
 
 void Accumulator::AddSample(const Sample& s)
 {
-    m_hpfRAStats.AddValue(m_raHPF.AddValue(s.ra));
-    double prevRAlpf = m_raLPF.GetCurrentLPF();
-    double newRAlpf = m_raLPF.AddValue(s.ra);
-    if (m_lpfRAStats.GetCount() == 0)
-        prevRAlpf = newRAlpf;
-    m_lpfRAStats.AddValue(newRAlpf);
-    m_hpfDecStats.AddValue(m_decHPF.AddValue(s.dec));
-    if (m_decAxisStats.GetCount() == 0)
+    bool const first = Count() == 0;
+    if (first)
+    {
         m_startTime = s.time;
-    m_decAxisStats.AddGuideInfo(s.time - m_startTime, s.dec, 0);
-    m_raAxisStats.AddGuideInfo(s.time - m_startTime, s.ra, 0);
-
-    // Maximum interval RA movement rate, using the low-pass-filtered data
-    if (m_lpfRAStats.GetCount() == 1)
-    {
         m_startRa = s.ra;
-        m_maxRateRA = 0.0;
     }
-    else
+    double const time = s.time - m_startTime;
+    m_lpfRAStats.AddValue(m_raLPF.AddValue(s.ra));
+    m_raSeeing.AddSample(time, s.ra);
+    m_decSeeing.AddSample(time, s.dec);
+    m_decAxisStats.AddGuideInfo(time, s.dec, 0);
+    m_raAxisStats.AddGuideInfo(time, s.ra, 0);
+
+    // The fastest RA movement: the steepest line through a minute of samples. From one sample to the next it is mostly
+    // seeing (#354). Until there is a full minute, the longest stretch so far gives the rate.
+    if (!first && !FollowsOn(m_lastTime, s.time))
+        m_raWindow.ClearAll();
+    m_raWindow.AddGuideInfo(time, s.ra, 0);
+    while (time - m_raWindow.GetEntry(0).DeltaTime > RATE_WINDOW)
+        m_raWindow.RemoveOldestEntry();
+    double const span = time - m_raWindow.GetEntry(0).DeltaTime;
+    if (m_raWindow.GetCount() > 2 && span > 0.)
     {
-        double dt = s.time - m_lastTime;
-        if (dt > 0.0001)
+        double slope, intcpt;
+        m_raWindow.GetLinearFitResults(&slope, &intcpt);
+        double const rate = FiniteOrZero(fabs(slope));
+        bool const full = span >= FULL_RATE_WINDOW;
+        bool const hadFull = MaxRaRateMeasured();
+        if (full && hadFull ? rate > m_maxRateRA : span > m_maxRateSpan)
         {
-            double raRate = fabs(newRAlpf - prevRAlpf) / dt;
-            if (raRate > m_maxRateRA)
-                m_maxRateRA = raRate;
+            m_maxRateRA = rate;
+            m_maxRateSpan = span;
+            m_maxRateCount = m_raWindow.GetCount();
         }
     }
 
@@ -115,12 +162,12 @@ unsigned int Accumulator::Count() const
 
 double Accumulator::RaHighFreqRms() const
 {
-    return m_hpfRAStats.GetSigma();
+    return m_raSeeing.Rms();
 }
 
 double Accumulator::DecHighFreqRms() const
 {
-    return m_hpfDecStats.GetSigma();
+    return m_decSeeing.Rms();
 }
 
 double Accumulator::TotalHighFreqRms() const
@@ -156,6 +203,22 @@ double Accumulator::RaDriftPxPerMin(double elapsedSecs) const
 double Accumulator::MaxRaRatePxPerSec() const
 {
     return m_maxRateRA;
+}
+
+bool Accumulator::MaxRaRateSignificant() const
+{
+    // The standard error of the slope of a line through evenly spaced samples. The rate is the largest of hundreds of
+    // slopes, so a mount without drift gets to four times that in 1 of 90 runs of 10 minutes. With a minute of
+    // samples, a rate below five times that limits the exposure to 10 s or more, longer than any recommended here.
+    if (m_maxRateCount < 3)
+        return false;
+    double const slopeError = RaHighFreqRms() * sqrt(12. / m_maxRateCount) / m_maxRateSpan;
+    return m_maxRateRA > 5. * slopeError;
+}
+
+bool Accumulator::MaxRaRateMeasured() const
+{
+    return m_maxRateSpan >= FULL_RATE_WINDOW;
 }
 
 double Accumulator::DecDriftPxPerMin() const
@@ -207,7 +270,6 @@ static bool QuietestScatter(const AxisStats& decAxis, double *best)
 {
     const double MEASUREMENT_WINDOW_SIZE = 120.; // seconds
     const double WINDOW_ADJUSTMENT = MEASUREMENT_WINDOW_SIZE / 2.;
-    const double MAX_SAMPLE_GAP = 30.; // seconds
 
     unsigned int const count = decAxis.GetCount();
     bool const longRun =
@@ -229,8 +291,7 @@ static bool QuietestScatter(const AxisStats& decAxis, double *best)
         while (!full && end + 1 < count)
         {
             StarDisplacement const next = decAxis.GetEntry(end + 1);
-            double const step = next.DeltaTime - tEnd;
-            if (step > MAX_SAMPLE_GAP || step < 0.)
+            if (!FollowsOn(tEnd, next.DeltaTime))
                 break;
             window.AddGuideInfo(next.DeltaTime, next.StarPos, 0);
             tEnd = next.DeltaTime;
@@ -436,6 +497,7 @@ Recommendations Recommend(const AxisStats& decAxis, const RecommendationInputs& 
 
     r.exposure = RecommendExposure(in.raHighFreqRms, in.maxRaRatePxPerSec, in.hpEncoders);
     r.driftLimitingExposure = DriftLimitingExposure(r.minMove.ra, in.maxRaRatePxPerSec);
+    r.driftUnknown = r.driftLimitingExposure <= 0. && !in.raRateMeasured;
 
     // Binning opportunity if image scale is < 0.5
     r.recommendBinning = in.pxScale < 0.5 && in.currBinning < in.maxBinning;

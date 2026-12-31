@@ -9,7 +9,6 @@
 // Covered:
 //   DescriptiveStats     — on-the-fly count/mean/sum/min/max/variance/sigma/
 //                          population-sigma/maxDelta/lastValue + ClearAll reset
-//   HighPassFilter /
 //   LowPassFilter        — first-sample seeding + recurrence
 //   AxisStats            — count/sum/mean/variance/sigma/median(odd,even)/
 //                          min-max displacement/maxDelta/move+reversal counts/
@@ -88,12 +87,11 @@ TEST(DescriptiveStats, ClearAllResets)
 }
 
 // ---------------------------------------------------------------------------
-// HighPassFilter / LowPassFilter
+// LowPassFilter
 // ---------------------------------------------------------------------------
 // CutoffPeriod=10, SamplePeriod=1.
 //   LPF alpha = 1 - 10/11 = 1/11
-//   HPF alpha =     10/11
-// Both seed on the first sample (return it verbatim), then run their
+// It seeds on the first sample (returns it verbatim), then runs its
 // recurrence.
 TEST(LowPassFilter, SeedsThenSmooths)
 {
@@ -109,17 +107,6 @@ TEST(LowPassFilter, SeedsThenSmooths)
 
     lpf.Reset();
     EXPECT_DOUBLE_EQ(lpf.AddValue(5.), 5.); // seeds again after reset
-}
-
-TEST(HighPassFilter, SeedsThenDifferences)
-{
-    HighPassFilter hpf(10., 1.);
-    const double alpha = 10. / 11.;
-
-    EXPECT_DOUBLE_EQ(hpf.AddValue(4.), 4.); // first point seeds
-    // hpf = alpha * (prevHpf + new - prev) = alpha * (4 + 7 - 4) = alpha*7
-    EXPECT_DOUBLE_EQ(hpf.AddValue(7.), alpha * (4. + 7. - 4.));
-    EXPECT_DOUBLE_EQ(hpf.GetCurrentHPF(), alpha * 7.);
 }
 
 // ---------------------------------------------------------------------------
