@@ -1517,6 +1517,16 @@ is true. It still only reads.
 
 ARA: no code change needed.
 
+## 2026-12-31 — a dither near the frame's edge (#358)
+
+No new method, field or event. A `dither` that would take the lock position closer to the frame's edge than the search
+region allows is made mirrored in RA, Dec or both; when none of these fits, the one that ends farthest from the edges is
+made. `GuidingDithered` `dx`/`dy`, and the guide log's `DITHER by`, are now the dither that was made; they were the one
+asked for, so their sign could be wrong. The guide log's `SET LOCK POSITION, new lock pos` for a move while guiding is now
+the new position; it was the one before.
+
+ARA: no code change needed.
+
 ## 2026-12-31 — Guiding Assistant figures (#344, #345, #352, #354)
 
 No field is added, removed or renamed in `guiding_assistant_get_status` or the `GuidingAssistant…` events.

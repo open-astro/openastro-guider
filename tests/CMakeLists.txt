@@ -803,6 +803,19 @@ set_property(TARGET test_monotonic_timers PROPERTY FOLDER "Unit tests")
 add_test(NAME test_monotonic_timers COMMAND test_monotonic_timers)
 
 ############################################################################
+# test_shift_point  --  ShiftPoint in point.h, the lock position that follows
+# a comet: the rate times the time since it was set, not moved by a step of
+# the wall clock (#358).
+############################################################################
+add_executable(test_shift_point
+  ${PHD_TESTS_DIR}/guiding/test_shift_point.cpp
+  ${phd_src_dir}/monotonic_timers.cpp
+)
+target_link_libraries(test_shift_point PRIVATE phd_test_common)
+set_property(TARGET test_shift_point PROPERTY FOLDER "Unit tests")
+add_test(NAME test_shift_point COMMAND test_shift_point)
+
+############################################################################
 # test_frame_reject  --  frame_reject.cpp (MassChecker and DistanceChecker,
 # the frame rejection GuiderMultiStar::UpdateCurrentPosition runs) and
 # multistar_refine.h (the multi-star refine step GuiderMultiStar::RefineOffset

@@ -8,8 +8,8 @@
  *  These convert between camera pixel vectors and mount (RA/Dec) vectors using
  *  the calibration's RA-axis angle (xAngle) and the measured axis-orthogonality
  *  error (yAngleError). Everything here is a free function over plain numbers:
- *  no wxWidgets, no PHD_Point (point.h also declares ShiftPoint, which pulls in
- *  wxLongLong), no member state, no logging. Mount::Transform* read their
+ *  no wxWidgets, no PHD_Point (point.h also reads the profile and the clock),
+ *  no member state, no logging. Mount::Transform* read their
  *  members, call these, and keep the validity checks + Debug logging.
  *
  *  DecideDecComp and CompensatedRaRate are the Dec compensation of the RA rate

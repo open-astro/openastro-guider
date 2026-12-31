@@ -156,7 +156,8 @@ public:
     bool IsGuiding() const;
     void UpdateImageDisplay(usImage *pImage = nullptr);
 
-    bool MoveLockPosition(const PHD_Point& mountDelta);
+    // applied gets the move that was made, in RA/Dec px: near the frame's edge mountDelta is mirrored (#358)
+    bool MoveLockPosition(const PHD_Point& mountDelta, PHD_Point *applied);
     virtual bool SetLockPosition(const PHD_Point& position);
     bool SetLockPosToStarAtPosition(const PHD_Point& starPositionHint);
     bool ShiftLockPosition();
