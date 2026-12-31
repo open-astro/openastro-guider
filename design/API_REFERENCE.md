@@ -260,7 +260,7 @@ without `recommendations`; `GuidingAssistantDone` — once at the end (`state` `
 | `get_selected_aux_mount` / `set_selected_aux_mount` | — / (choice) | Get/set the aux (pointing) mount. |
 | `get_selected_ao` / `set_selected_ao` | — / (choice) | Get/set the adaptive-optics device. |
 | `get_selected_rotator` / `set_selected_rotator` | `rotator` | Get/set the rotator. |
-| `get_rotator_reversed` / `set_rotator_reversed` | `reversed` (bool) | **(Batch C)** Get/set whether the rotator angle is reversed. |
+| `get_rotator_reversed` / `set_rotator_reversed` | `reversed` (bool) | **(Batch C)** Get/set whether the rotator counts the other way. Not for an unmirrored guide view, which the calibration tells; a change makes the next `guide` calibrate (#346, #357). |
 
 ## Alpaca equipment
 

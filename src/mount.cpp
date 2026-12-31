@@ -858,9 +858,9 @@ Mount::MOVE_RESULT Mount::MoveOffset(GuiderOffset *ofs, unsigned int moveOptions
  * pixel coordinate into an x and y, and TransformMountCoordinatesToCameraCoordinates
  * does the reverse, converting a mount x and y into pixels coordinates.
  *
- * Note: If a mount's x and y axis are not perfectly perpendicular, the reverse transform
- * will not be able to accurately reverse the forward transform. The amount of inaccuracy
- * depends upon the perpendicular error.
+ * Note: Both take Dec exactly square to RA, whatever angle the calibration measured between
+ * the axes (#348), so the reverse transform is the exact inverse of the forward one. The
+ * measured Dec angle only says which side of RA Dec is on.
  *
  * The mount is calibrated but moving 1 axis, then the other, watching where the mount
  * started and stopped.  Looking at the coordinates of the start and stop point, we
