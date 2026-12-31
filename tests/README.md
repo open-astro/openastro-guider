@@ -97,7 +97,7 @@ own fake and daemon: the main lane; the physics lane on instance and fake port
 other lanes should add little wall time to the main lane's (locally, under ASan on
 8 cores, 289 s for the main and physics lanes against 287 s for the main lane
 alone, and about 285 s for all four lanes, the gear lane taking about 190 s and
-the faults lane about 185 s; on the 4-vCPU CI runner that is still to be read off
+the faults lane about 185 s before #344 added a run of 160 s to it; on the 4-vCPU CI runner that is still to be read off
 the first run's log):
 
 | Scenario | Checks |
