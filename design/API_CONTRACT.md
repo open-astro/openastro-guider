@@ -1515,7 +1515,8 @@ and `position` only when the driver has no mechanical angle. A real turn still t
   guide start (#255): the `Alert` "The rotator does not tell how the camera has turned since the last calibration. A
   new calibration is made before guiding starts.", then `StartCalibration` … `CalibrationComplete`, `StartGuiding` and
   one `SettleDone`. `guiding_assistant_start` cannot calibrate, and fails then as it does after an image scale change;
-  that error text now names both causes.
+  that error text now names both causes. As after an image scale change, the star was picked before this is known,
+  so one near the edge can leave the frame while calibrating.
 - When the rotator's angle cannot be read as guiding starts, guiding goes on with the calibration as it is, with the
   `Alert` "The rotator angle could not be read. If the rotator has turned since the last calibration, recalibration is
   needed." The failed read turned the calibration before.

@@ -49,6 +49,11 @@ namespace
     constexpr double MIN_INDEPENDENCE = 1e-6;
     // The most the drift may move the star over the West leg, as a part of what the pulses moved it
     constexpr double MAX_DRIFT_SHARE = 0.5;
+    // px^2, far under any centroid noise. At a steady cadence a backlash of the whole East leg, with its movement all
+    // drift, fits noiseless samples as exactly as the true solution: rounding must not choose between them.
+    constexpr double ROUNDING_RESIDUAL = 1e-9;
+    // The most of the East leg the backlash may take: the rest must show the pulses' movement
+    constexpr double MAX_BACKLASH_SHARE = 0.5;
 
     struct Solution
     {
@@ -170,11 +175,14 @@ std::optional<RaFit> FitRaLegs(const std::vector<RaSample>& samples, bool starts
         return std::nullopt;
 
     const double eastMs = westEnd->pulseMs - samples.back().pulseMs;
-    const Solution withBacklash = SearchBacklash(samples, *none, eastMs / 2., startsEngagedEast);
+    const Solution withBacklash = SearchBacklash(samples, *none, eastMs, startsEngagedEast);
 
     // two coordinates a sample, less the start, pulse and drift vectors and the backlash
     const double freedom = 2. * (double) samples.size() - 7.;
-    const bool clear = (none->residual - withBacklash.residual) * freedom > BACKLASH_MIN_F * withBacklash.residual;
+    const double gain = none->residual - withBacklash.residual;
+    const bool clear = gain > ROUNDING_RESIDUAL && gain * freedom > BACKLASH_MIN_F * withBacklash.residual;
+    if (clear && withBacklash.fit.backlashMs > MAX_BACKLASH_SHARE * eastMs)
+        return std::nullopt;
     const RaFit& fit = clear ? withBacklash.fit : none->fit;
 
     const double drifted = std::hypot(fit.driftX, fit.driftY) * (westEnd->timeMs - samples.front().timeMs);

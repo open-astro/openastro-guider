@@ -209,8 +209,8 @@ struct Frame
 {
     Pt star; // its position
     int64_t timeMs = 0; // when it was measured, on a monotonic clock
-    // The camera's frame count. The frames between two of the run's are the ones the star was lost on (or
-    // the camera failed, or the guider was paused): no pulse is sent on those.
+    // The camera's frame count. The frames between two of the run's are the ones the star was lost on, or that came
+    // while guiding was paused: no pulse is sent on those. Failed exposures and a full pause are not counted.
     unsigned int number = 0;
     // The mount certainly did not take the last pulse the run sent. A pulse that ran late or whose reply was lost
     // is not refused: it most likely moved the star, and sending it again would move it twice for one step.

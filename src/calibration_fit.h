@@ -73,7 +73,7 @@ constexpr int MIN_EAST_SAMPLES = 3;
 // cannot tell drift from pulses, and on the other leg P shrinks while t grows.
 //
 // P is the pulse that reached the axis: a reversal loses the first backlashMs of its pulses. The backlash is
-// searched from 0 to half the East leg, and used only when it explains the samples clearly better than none does,
+// searched over the whole East leg, and used only when it explains the samples clearly better than none does,
 // so centroid noise is not fitted as backlash. startsEngagedEast says the leg before the first sample went East,
 // so the West leg starts with a reversal too.
 //

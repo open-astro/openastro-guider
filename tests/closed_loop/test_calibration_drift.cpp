@@ -164,7 +164,10 @@ TEST(CalibrationDrift, RaPeriodicErrorIsNotDecMovement)
 {
     // The RA error changes speed and direction between the legs, so what the RA legs saw of it is wrong for the North
     // leg. It is all along RA: the Dec rate, taken square to RA, only sees the RA angle it left.
+    // In a few phases the RA error looks like a large backlash, the fit is refused, and no drift is taken out.
     double worst = 0.;
+    double squares = 0.;
+    int runs = 0;
     for (double arcsec : { 10., 20. })
         for (double exposureMs : { 2000., 4000. })
             for (int phase = 0; phase < 360; phase += 15)
@@ -175,9 +178,13 @@ TEST(CalibrationDrift, RaPeriodicErrorIsNotDecMovement)
                 c.exposureMs = exposureMs;
                 CalOutcome o = Calibrate<ExtractedRun>(c);
                 ASSERT_EQ(o.outcome, Outcome::Complete) << arcsec << " " << exposureMs << " " << phase;
-                worst = std::max(worst, std::fabs(ErrorsOf(o, c).yRate));
+                const double error = ErrorsOf(o, c).yRate;
+                worst = std::max(worst, std::fabs(error));
+                squares += error * error;
+                runs++;
             }
-    EXPECT_LT(worst, 2.);
+    EXPECT_LT(std::sqrt(squares / runs), 1.);
+    EXPECT_LT(worst, 5.);
 }
 
 TEST(CalibrationDrift, LostFramesAreOnlyTime)
@@ -266,6 +273,24 @@ TEST(CalibrationDrift, RaBacklashIsNotDriftOrRate)
                                  std::to_string(dir) + " fast " + std::to_string(fast));
                     ExpectAccurate(Calibrate<ExtractedRun>(c, s), c);
                 }
+}
+
+TEST(CalibrationDrift, RaBacklashOverHalfTheEastLegIsNotFitted)
+{
+    // The East leg is 6.6 s of pulses. With most of it lost in the backlash, what is left cannot be told from drift:
+    // the West leg's values are kept, which are right with no drift.
+    for (double backlash : { 3500., 4000., 4500., 5000., 5500., 6500. })
+        for (int fast = 0; fast < 2; fast++)
+        {
+            SimMountConfig c = DriftingMount(0.);
+            c.raBacklashMs = backlash;
+            Settings s;
+            s.fastRecenter = fast != 0;
+            SCOPED_TRACE(std::to_string(backlash) + " ms, fast " + std::to_string(fast));
+            CalOutcome o = Calibrate<ExtractedRun>(c, s);
+            ExpectAccurate(o, c);
+            EXPECT_EQ(CountDebug(o, "RA fit over West and East: not usable"), 1);
+        }
 }
 
 TEST(CalibrationDrift, ARepeatedWestLegStartsWithTheRaBacklash)
