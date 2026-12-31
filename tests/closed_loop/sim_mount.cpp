@@ -77,8 +77,32 @@ double SimMount::DecPxPerMs() const
     return m_cfg.decPxPerMs;
 }
 
+void SimMount::PassTime(double ms)
+{
+    m_timeMs += ms;
+    m_x += m_cfg.driftXPxPerS * ms / 1000.;
+    m_y += m_cfg.driftYPxPerS * ms / 1000.;
+}
+
+void SimMount::NextFrame()
+{
+    const int frames = 1 + m_cfg.lostPerFrame + m_loseNext;
+    m_loseNext = 0;
+    m_frameNumber += (unsigned int) frames;
+    PassTime(frames * m_cfg.exposureMs);
+}
+
 void SimMount::Pulse(Dir dir, int ms)
 {
+    PassTime(ms);
+    m_lastPulseFailed = m_failPulses > 0;
+    if (m_lastPulseFailed)
+    {
+        --m_failPulses;
+        ++m_failedPulses;
+        return;
+    }
+
     m_pulses.emplace_back(dir, ms);
     if (ms <= 0)
         return;
@@ -88,8 +112,17 @@ void SimMount::Pulse(Dir dir, int ms)
     case Dir::West:
     case Dir::East:
     {
-        double sign = dir == Dir::West ? 1. : -1.;
-        double d = sign * RaPxPerMs() * ms;
+        bool west = dir == Dir::West;
+        if (west != m_raEngagedWest)
+        {
+            m_raEngagedWest = west;
+            m_raSlackMs = m_cfg.raBacklashMs;
+        }
+        double taken = std::min((double) ms, m_raSlackMs);
+        m_raSlackMs -= taken;
+
+        double sign = west ? 1. : -1.;
+        double d = sign * RaPxPerMs() * (ms - taken);
         double a = Radians(m_cfg.westAngleDeg);
         m_x += d * std::cos(a);
         m_y += d * std::sin(a);

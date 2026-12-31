@@ -156,6 +156,7 @@ class Mount
     int m_requestCount;
     int m_errorCount;
     int m_failedGuideMovesInARow = 0; // while guiding, reset at each guide start (#213)
+    bool m_lastMoveFailed = false;
 
     bool m_calibrated;
     Calibration m_cal;
@@ -268,6 +269,10 @@ public:
     // the failed guide moves in a row while guiding (guide_move_plan::AfterGuideMove, #213)
     int FailedGuideMovesInARow() const;
     void SetFailedGuideMovesInARow(int count);
+
+    // whether the last completed move, manual ones aside, failed: the calibration sends such a pulse again (#349)
+    bool LastMoveFailed() const;
+    void SetLastMoveFailed(bool failed);
 
     // pure virtual functions -- these MUST be overridden by a subclass
 public:
@@ -385,6 +390,16 @@ inline int Mount::FailedGuideMovesInARow() const
 inline void Mount::SetFailedGuideMovesInARow(int count)
 {
     m_failedGuideMovesInARow = count;
+}
+
+inline bool Mount::LastMoveFailed() const
+{
+    return m_lastMoveFailed;
+}
+
+inline void Mount::SetLastMoveFailed(bool failed)
+{
+    m_lastMoveFailed = failed;
 }
 
 inline GuideAlgorithm *Mount::GetXGuideAlgorithm() const

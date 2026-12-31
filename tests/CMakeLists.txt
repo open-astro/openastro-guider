@@ -866,15 +866,20 @@ add_test(NAME test_frame_reject COMMAND test_frame_reject)
 # compiled against mechanical wx stand-ins); a differential test compares
 # the two effect by effect over a scenario matrix and 5000 seeded scenarios.
 # test_high_dec_calibration.cpp: the RA step sized for the Dec (#141).
+# test_calibration_fit.cpp and test_calibration_drift.cpp: star drift, lost
+# frames, failed pulses and RA backlash (#349).
 ############################################################################
 add_executable(test_closed_loop_calibration
   ${PHD_TESTS_DIR}/closed_loop/test_closed_loop_calibration.cpp
   ${PHD_TESTS_DIR}/closed_loop/test_calibration_run_parity.cpp
   ${PHD_TESTS_DIR}/closed_loop/test_high_dec_calibration.cpp
+  ${PHD_TESTS_DIR}/closed_loop/test_calibration_fit.cpp
+  ${PHD_TESTS_DIR}/closed_loop/test_calibration_drift.cpp
   ${PHD_TESTS_DIR}/closed_loop/sim_mount.cpp
   ${PHD_TESTS_DIR}/closed_loop/extracted_run.cpp
   ${PHD_TESTS_DIR}/closed_loop/legacy/legacy_twin.cpp
   ${PHD_TESTS_DIR}/closed_loop/legacy/scope_calibration_legacy.cpp
+  ${phd_src_dir}/calibration_fit.cpp
   ${phd_src_dir}/calibration_run.cpp
   ${phd_src_dir}/calibration_transform.cpp
 )

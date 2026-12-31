@@ -84,6 +84,11 @@ struct SimMountConfig
     double startX = 512.;
     double startY = 384.;
     double startRaHours = 6.;
+    double raBacklashMs = 0.; // dead time after each RA reversal; the RA gear starts engaged for West (tracking)
+    double driftXPxPerS = 0.; // steady star drift in the image, on the sim's clock (#349)
+    double driftYPxPerS = 0.;
+    double exposureMs = 2000.; // the clock's advance per frame, the star lost or not
+    int lostPerFrame = 0; // frames the star is lost on before each one it is found on
     bool flipMirrorsDec = true; // a pier flip also mirrors Dec and reverses its parity (GEM)
 };
 
@@ -95,8 +100,20 @@ public:
     // The star centroid on the next frame: true position plus noise
     Pt Observe();
 
-    // A guide pulse, applied at once. RA/Dec coordinates move with it.
+    // A guide pulse, applied at once; the clock advances by it. RA/Dec coordinates move with it.
     void Pulse(Dir dir, int ms);
+
+    // The exposures up to the next frame the star is found on: the clock and the drift go on, the star is
+    // lost on cfg.lostPerFrame frames and those LoseFrames added
+    void NextFrame();
+    void LoseFrames(int count) { m_loseNext += count; }
+    double TimeMs() const { return m_timeMs; }
+    unsigned int FrameNumber() const { return m_frameNumber; }
+
+    // The next count pulses fail: they take their time but do not move the mount
+    void FailPulses(int count) { m_failPulses = count; }
+    bool LastPulseFailed() const { return m_lastPulseFailed; }
+    int FailedPulses() const { return m_failedPulses; }
 
     // Moves the star in the image without a pulse (drift, a bump)
     void Displace(double dx, double dy);
@@ -129,6 +146,7 @@ public:
 private:
     double NorthAngleRad() const;
     double Gaussian();
+    void PassTime(double ms);
 
     SimMountConfig m_cfg;
     double m_x;
@@ -137,6 +155,14 @@ private:
     double m_decDeltaDeg = 0.;
     bool m_decEngagedNorth;
     double m_decSlackMs = 0.;
+    bool m_raEngagedWest = true;
+    double m_raSlackMs = 0.;
+    double m_timeMs = 0.;
+    unsigned int m_frameNumber = 0;
+    int m_loseNext = 0;
+    int m_failPulses = 0;
+    int m_failedPulses = 0;
+    bool m_lastPulseFailed = false;
     std::mt19937_64 m_rng;
     bool m_haveSpare = false;
     double m_spare = 0.;

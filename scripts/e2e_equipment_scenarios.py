@@ -106,6 +106,9 @@ the faults lane, on a fake that answers ImageBytes, with one calibration (a long
                           guiding_assistant_apply of dec_algorithm (Lowpass2) and min_move_dec, all while guiding at
                           0.5 s exposures: consecutive GuideSteps, no StarLost, guiding on, no sanitizer report (the
                           worker's Mount::MoveOffset uses the algorithms these change or replace); set back after
+  pulseguide errors       2 failed pulses in a row while calibrating are sent again and the calibration completes, with
+  during calibration      at most one PulseGuide Alert (#349); pulses that keep failing end it on the 10th: CalibrationFailed
+                          and an Alert with its reason
   reconnect throttle      a 4th camera reconnect within 60 s: EquipmentReconnectFailed, then the #104 retry
   (#105 -> #104)          reconnects it (EquipmentReconnected) 15 s later, capture not restarted
   GA exit restore         shutdown during a run: the multi-star and variable-delay settings the run turned off read
@@ -199,6 +202,9 @@ PUT_ABORT_LINE = re.compile(r"^(\d+):(\d+):(\d+\.\d+) \S+ (\d+) AlpacaClient Put
 DEC_NOT_SENT_LINE = "Dec move not sent: the RA move returned 1"
 RA_DIRECTIONS = {2, 3}  # E, W
 PULSEGUIDE_ALERT_MSG = "PulseGuide command to mount has failed - guiding is likely to be ineffective."
+# what ends a calibration whose pulses keep failing (#349), and the debug log line of each one sent again before that
+CAL_PULSES_FAILED = "Calibration failed: the mount's guide pulses keep failing"
+CAL_PULSE_RESENT_LINE = r"Calibration pulse dir=\d dur=\d+ failed \((\d+) in a row\), sending it again"
 
 GUIDE_FAILURES = e2e.GUIDE_FAILURES
 # the abort list of a scenario whose camera is to be disconnected and reconnected while guiding
@@ -1509,6 +1515,56 @@ def scenario_mount_read_errors_calibration(lane, args):
             f"pierSide {cal['pierSide']!r}, SideOfPier() {sorted(pier)}, no Alert; guiding")
 
 
+def scenario_pulseguide_errors_calibration(lane, args):
+    """#349: a pulse that fails while calibrating is sent again; pulses that keep failing end the calibration."""
+    cli, fake = lane.cli, lane.fake
+
+    def fail_pulses(count):
+        fake.request("PUT", "/fake/inject", {"device": "telescope", "call": "pulseguide", "error": 1280, "count": count,
+                                             "message": "e2e pulseguide failed"})
+
+    def stop():
+        cli.call("stop_capture")
+        cli.wait_state("Stopped", 30)
+
+    stop()
+    lane.debug.mark()
+    fail_pulses(2)
+    try:
+        evs, _ = lane.calibrate(args.calibration_timeout)
+    finally:
+        fail_pulses(0)
+    legs = e2e.check_full_calibration(evs)
+    resent = re.findall(CAL_PULSE_RESENT_LINE, lane.debug.text())
+    expect(resent == ["1", "2"], f"failed calibration pulses sent again: {resent}, expected the 1st and 2nd in a row")
+    # at most one PulseGuide Alert: none when the scenario before raised one within the minute (#188). The lane's long
+    # step also gets the calibration the too-few-steps advisory
+    expect(len(alerts(evs, PULSEGUIDE_ALERT)) <= 1, f"Alerts {[e.get('Msg') for e in alerts(evs)]}, expected at most "
+                                                    f"one {PULSEGUIDE_ALERT_MSG!r}")
+
+    stop()
+    e2e.loop_and_find_star(cli)
+    mark = cli.mark()
+    lane.debug.mark()
+    fail_pulses(100000)
+    try:
+        expect(cli.call("guide", {"settle": e2e.SETTLE, "recalibrate": True}) == 0, "guide did not return 0")
+        failed = cli.wait_events(mark, "CalibrationFailed", timeout=120, abort_on=("CalibrationComplete",))
+        evs = settle_events(cli, mark, quiet_s=2.0)
+    finally:
+        fail_pulses(0)
+    expect(failed[0].get("Reason") == CAL_PULSES_FAILED, f"CalibrationFailed {strip(failed[0])}")
+    expect(len(alerts(evs, CAL_PULSES_FAILED)) == 1, f"Alerts {[e.get('Msg') for e in alerts(evs)]}")
+    failed_moves = len(re.findall(FAILED_MOVE_LINE, lane.debug.text()))
+    expect(failed_moves == MAX_FAILED_GUIDE_MOVES,
+           f"the calibration ended after {failed_moves} failed pulses, expected {MAX_FAILED_GUIDE_MOVES}")
+
+    stop()
+    lane.calibrate(args.calibration_timeout)
+    return (f"2 failed pulses sent again, calibration completed ({legs}); failing on, CalibrationFailed after "
+            f"{failed_moves}; calibrated again, guiding")
+
+
 def scenario_mount_connected_before_home(lane):
     """The mount connected before it was homed: AlpacaBridge answers a Celestron CGX's declination with 1280 until
     FindHome. Once it answers, the guider must read the Dec on the same connection, not report it Unknown until the
@@ -2586,6 +2642,9 @@ def run_faults(lane, args):
              True),
             ("algorithm, parameter and BLC changes while guiding (#142 T2b)",
              lambda: scenario_mutation_while_guiding(lane), True),
+            # makes a new calibration, one with a side of pier: after the scenarios that guide on the one without
+            ("pulseguide errors during calibration (#349)",
+             lambda: scenario_pulseguide_errors_calibration(lane, args), True),
             ("camera reconnect throttle, then the #104 retry", lambda: scenario_reconnect_throttle(lane), False),
             ("camera read as connected while removed: no EquipmentReconnected without a frame",
              lambda: scenario_camera_stale_connected(lane), False),

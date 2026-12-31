@@ -1502,3 +1502,20 @@ replaces the 60° limit described under #157 above.
   equator, recalibration is needed."
 
 ARA: no code change, unless it matches the `Alert` text.
+
+## 2026-12-31 — star drift, lost frames and failed pulses in a calibration (#349)
+
+No new method, event or field. The RA angle and rate now come from a fit over the West and East legs that takes the
+star's drift out, and the Dec ones from the North leg less that drift.
+
+- A pulse the mount refuses is sent again, with no `Calibrating` event for it. The 10th failure in a row ends the
+  calibration: `CalibrationFailed` with `Reason` "Calibration failed: the mount's guide pulses keep failing" and an
+  `Alert` with the same text. The PulseGuide `Alert` at the first failure comes as before.
+- When more than 10 frames are lost over the West and East legs, or over the North leg, the star goes back and that leg
+  is measured again, once at most. `Calibrating` then has `East` (or `South`) steps back and `West` (or `Backlash` and
+  `North`) steps from 0 again, and the calibration takes up to that much longer.
+- With fast recenter the East leg takes at least 4 pulses (or as many as the West leg, if fewer), so a calibration may
+  have one or two more `East` steps.
+- The guide log's "West calibration complete" line comes after the East steps, with the values stored.
+
+ARA: no code change. The new `Reason` is one more failed calibration.

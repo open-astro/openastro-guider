@@ -60,6 +60,20 @@
 // line at Begin), which the twin has no counterpart for. The mount's Dec is
 // still random and still stored with the result. test_high_dec_calibration.cpp
 // covers a known Dec.
+//
+// Since #349 the run fits the star's drift over the West and East legs, which
+// the twin never did. The differential runs it on a clock that does not
+// advance, where nothing can be fitted and it must still be the twin exactly.
+// Two things differ even then:
+//   - the RA result is reported once it is final, after the East leg, not
+//     after the West leg. The West DirectComplete row is taken out of both
+//     and must be the same (there is none in the run when it ended before the
+//     East leg did); so is the run's Debug line about the fit;
+//   - fast recenter comes back East in at least MIN_EAST_PULSES pulses. The
+//     twin is given the run's East pulse as its max RA duration, which it uses
+//     for nothing else while calibrating, so it sends the same ones.
+// test_calibration_drift.cpp covers a clock that runs, lost frames and failed
+// pulses.
 
 #include <gtest/gtest.h>
 
@@ -190,29 +204,77 @@ struct Pair
     std::vector<std::pair<Dir, int>> legacyPulses, extractedPulses;
 };
 
-// The extracted run as Scope drives it when the mount's Dec cannot be read at Begin
-class ExtractedRunDecUnknown : public ExtractedRun
+// The extracted run as Scope drives it when the mount's Dec cannot be read at Begin, on a clock that stands still
+class ExtractedRunLikeTwin : public ExtractedRun
 {
 public:
-    explicit ExtractedRunDecUnknown(SimMount& sim) : ExtractedRun(sim, false) { }
+    explicit ExtractedRunLikeTwin(SimMount& sim) : ExtractedRun(sim, false, false) { }
 };
+
+// Takes the events that match out of ev
+template<class Match>
+std::vector<Event> TakeOut(std::vector<Event>& ev, Match match)
+{
+    auto taken = std::stable_partition(ev.begin(), ev.end(), [&match](const Event& e) { return !match(e); });
+    std::vector<Event> out(taken, ev.end());
+    ev.erase(taken, ev.end());
+    return out;
+}
+
+bool IsRaFitDebug(const Event& e)
+{
+    return e.kind == Event::Debug && e.text.rfind("RA fit over West and East: ", 0) == 0;
+}
+
+bool IsWestComplete(const Event& e)
+{
+    return e.kind == Event::DirectComplete && e.text == "West";
+}
+
+// The settings that make the twin come back East in the run's pulses
+Settings TwinSettings(const Scenario& sc, const CalOutcome& extracted)
+{
+    Settings s = sc.settings;
+    const std::vector<int> east = extracted.Moves(Dir::East);
+    if (s.fastRecenter && !east.empty())
+        s.maxRaMs = std::min(s.maxRaMs, east.front());
+    return s;
+}
+
+// Takes the records #349 moved or added out of both runs, after checking them
+void SetRaFitRecordsAside(const std::string& name, Pair& p)
+{
+    std::vector<Event>& run = p.extracted.events;
+    const std::vector<Event> fits = TakeOut(run, IsRaFitDebug);
+    const std::vector<Event> runRa = TakeOut(run, IsWestComplete);
+    const std::vector<Event> twinRa = TakeOut(p.legacy.events, IsWestComplete);
+    ASSERT_EQ(runRa.size(), fits.size()) << name;
+    for (const Event& e : fits)
+        EXPECT_NE(e.text.find("not usable"), std::string::npos) << name << ": " << e.text;
+    if (runRa.empty())
+        return;
+    ASSERT_EQ(runRa.size(), 1u) << name;
+    ASSERT_EQ(twinRa.size(), 1u) << name;
+    Event moved = runRa.front();
+    EXPECT_GE(moved.frame, twinRa.front().frame) << name;
+    moved.frame = twinRa.front().frame;
+    EXPECT_TRUE(SameEvent(moved, twinRa.front()))
+        << name << "\n  legacy:    " << Describe(twinRa.front()) << "\n  extracted: " << Describe(moved);
+}
 
 Pair RunBoth(const Scenario& sc)
 {
     Pair p;
-    SimMount a(sc.cfg);
-    p.legacy = RunCalibration<LegacyTwinRun>(a, sc.settings, sc.maxFrames, HookFor<LegacyTwinRun>(sc.plan));
-    p.legacyProbes = a.ProbeLog();
-    p.legacyPulses = a.Pulses();
     SimMount b(sc.cfg);
-    p.extracted =
-        RunCalibration<ExtractedRunDecUnknown>(b, sc.settings, sc.maxFrames, HookFor<ExtractedRunDecUnknown>(sc.plan));
-    std::vector<Event>& ev = p.extracted.events;
-    size_t beginReads = (size_t) std::count_if(ev.begin(), ev.end(), IsBeginDecRead);
-    EXPECT_EQ(beginReads, 2u) << sc.name;
-    ev.erase(std::remove_if(ev.begin(), ev.end(), IsBeginDecRead), ev.end());
+    p.extracted = RunCalibration<ExtractedRunLikeTwin>(b, sc.settings, sc.maxFrames, HookFor<ExtractedRunLikeTwin>(sc.plan));
+    EXPECT_EQ(TakeOut(p.extracted.events, IsBeginDecRead).size(), 2u) << sc.name;
     p.extractedProbes = b.ProbeLog();
     p.extractedPulses = b.Pulses();
+    SimMount a(sc.cfg);
+    p.legacy = RunCalibration<LegacyTwinRun>(a, TwinSettings(sc, p.extracted), sc.maxFrames, HookFor<LegacyTwinRun>(sc.plan));
+    p.legacyProbes = a.ProbeLog();
+    p.legacyPulses = a.Pulses();
+    SetRaFitRecordsAside(sc.name, p);
     return p;
 }
 
@@ -920,6 +982,18 @@ cr::Pt ToRun(const Pt& p)
     return cr::Pt { p.x, p.y, p.valid };
 }
 
+// The next camera frame, as Scope hands it to the run
+cr::Frame NextFrame(SimMount& sim)
+{
+    sim.NextFrame();
+    cr::Frame f;
+    f.star = ToRun(sim.Observe());
+    f.timeMs = (int64_t) sim.TimeMs();
+    f.number = sim.FrameNumber();
+    f.pulseFailed = sim.LastPulseFailed();
+    return f;
+}
+
 cr::Settings RunSettings()
 {
     cr::Settings s;
@@ -937,7 +1011,7 @@ cr::FrameResult Drive(cr::CalibrationRun& run, SimMount& sim, const cr::Settings
     for (int i = 0; i < maxFrames; i++)
     {
         RecordingSink sink;
-        r = run.OnFrame(ToRun(sim.Observe()), s, probe, sink);
+        r = run.OnFrame(NextFrame(sim), s, probe, sink);
         for (const cr::Effect& e : sink.effects)
             if (e.kind == cr::Effect::Move)
                 sim.Pulse(static_cast<Dir>(e.dir), e.ms);
@@ -958,7 +1032,7 @@ TEST(CalibrationRun, StartsClearedAndFailsWithoutBegin)
     RecordingSink sink;
     cr::CalibrationRun run;
     EXPECT_EQ(run.state(), cr::State::Cleared);
-    cr::FrameResult r = run.OnFrame(ToRun(sim.Observe()), RunSettings(), probe, sink);
+    cr::FrameResult r = run.OnFrame(NextFrame(sim), RunSettings(), probe, sink);
     EXPECT_EQ(r.outcome, cr::Outcome::Failed);
     EXPECT_EQ(r.fail, cr::Fail::Cleared);
 }
@@ -1017,7 +1091,7 @@ TEST(CalibrationRun, ClearFromAnyStateFailsTheNextFrameWithNothingElse)
         std::vector<ProbeKind> reads = sim.ProbeLog();
         SimProbe probe(sim);
         RecordingSink sink;
-        cr::FrameResult r = run.OnFrame(ToRun(sim.Observe()), RunSettings(), probe, sink);
+        cr::FrameResult r = run.OnFrame(NextFrame(sim), RunSettings(), probe, sink);
         EXPECT_EQ(r.outcome, cr::Outcome::Failed) << (int) target;
         EXPECT_EQ(r.fail, cr::Fail::Cleared);
         EXPECT_TRUE(sink.effects.empty()) << (int) target;
@@ -1040,7 +1114,7 @@ TEST(CalibrationRun, CompleteIsReportedAgainOnEveryLaterFrame)
         std::vector<ProbeKind> reads = sim.ProbeLog();
         SimProbe probe(sim);
         RecordingSink sink;
-        r = run.OnFrame(ToRun(sim.Observe()), RunSettings(), probe, sink);
+        r = run.OnFrame(NextFrame(sim), RunSettings(), probe, sink);
         EXPECT_EQ(r.outcome, cr::Outcome::Complete);
         EXPECT_FALSE(r.firstComplete);
         EXPECT_TRUE(sink.effects.empty());
@@ -1108,7 +1182,7 @@ TEST(CalibrationRun, DecModeChangedFromNoneFailsWithNoEffectsOrReads)
         std::vector<ProbeKind> reads = sim.ProbeLog();
         SimProbe probe(sim);
         RecordingSink sink;
-        cr::FrameResult r = run.OnFrame(ToRun(sim.Observe()), s, probe, sink);
+        cr::FrameResult r = run.OnFrame(NextFrame(sim), s, probe, sink);
         SCOPED_TRACE("mode " + std::to_string(to));
         EXPECT_EQ(r.outcome, cr::Outcome::Failed);
         EXPECT_EQ(r.fail, cr::Fail::DecModeChanged);
@@ -1124,7 +1198,7 @@ TEST(CalibrationRun, DecModeChangedFromNoneFailsWithNoEffectsOrReads)
         {
             s.decMode = static_cast<cr::DecMode>(next);
             RecordingSink later;
-            r = run.OnFrame(ToRun(sim.Observe()), s, probe, later);
+            r = run.OnFrame(NextFrame(sim), s, probe, later);
             EXPECT_NE(r.outcome, cr::Outcome::Complete) << next;
             EXPECT_TRUE(later.effects.empty()) << next;
         }

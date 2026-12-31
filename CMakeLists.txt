@@ -233,6 +233,8 @@ set(scopes_SRC
   ${phd_src_dir}/calibration_adjust.h
   ${phd_src_dir}/calibration_codec.cpp
   ${phd_src_dir}/calibration_codec.h
+  ${phd_src_dir}/calibration_fit.cpp
+  ${phd_src_dir}/calibration_fit.h
   ${phd_src_dir}/calibration_run.cpp
   ${phd_src_dir}/calibration_run.h
   ${phd_src_dir}/calibration_sanity.cpp

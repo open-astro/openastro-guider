@@ -246,7 +246,12 @@ FrameReport ExtractedRun::OnFrame(const Pt& star, const Settings& settings)
 
     SimProbe probe(m_sim, [this](const char *what) { Add(Event::Probe, what); });
     Replay sink([this](const cr::Effect& e) { Report(e); });
-    cr::FrameResult r = m_run.OnFrame(cr::Pt { star.x, star.y, star.valid }, ToRunSettings(settings), probe, sink);
+    cr::Frame frame;
+    frame.star = cr::Pt { star.x, star.y, star.valid };
+    frame.timeMs = m_clockRuns ? (int64_t) m_sim.TimeMs() : 0;
+    frame.number = m_sim.FrameNumber();
+    frame.pulseFailed = m_sim.LastPulseFailed();
+    cr::FrameResult r = m_run.OnFrame(frame, ToRunSettings(settings), probe, sink);
 
     FrameReport report;
     switch (r.outcome)
@@ -275,6 +280,9 @@ FrameReport ExtractedRun::OnFrame(const Pt& star, const Settings& settings)
             break;
         case cr::Fail::DecModeChanged:
             msg = "Calibration failed: the Dec guide mode was changed from Off during calibration";
+            break;
+        case cr::Fail::PulsesFailed:
+            msg = "Calibration failed: the mount's guide pulses keep failing";
             break;
         }
         if (alert)

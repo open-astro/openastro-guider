@@ -77,31 +77,6 @@ double RaOffset(const CalOutcome& o, const SimMountConfig& c)
     return (o.finalTrue.x - o.lock.x) * std::cos(w) + (o.finalTrue.y - o.lock.y) * std::sin(w);
 }
 
-// The two runs made the same calls on the same frames, leaving out the Dec read at Begin
-::testing::AssertionResult SameCalls(const CalOutcome& legacy, const CalOutcome& extracted)
-{
-    std::vector<Event> b;
-    for (const Event& e : extracted.events)
-        if (!IsBeginDecRead(e))
-            b.push_back(e);
-    const std::vector<Event>& a = legacy.events;
-    if (a.size() != b.size())
-        return ::testing::AssertionFailure() << "event count " << a.size() << "/" << b.size();
-    for (size_t i = 0; i < a.size(); i++)
-    {
-        const Event& x = a[i];
-        const Event& y = b[i];
-        if (x.kind != y.kind || x.frame != y.frame || x.text != y.text || x.dir != y.dir || x.ms != y.ms || x.step != y.step ||
-            x.dx != y.dx || x.dy != y.dy || x.dist != y.dist || x.angle != y.angle || x.rate != y.rate ||
-            x.yAngle != y.yAngle || x.yRate != y.yRate)
-            return ::testing::AssertionFailure() << "event " << i << " differs: kind " << x.kind << "/" << y.kind << " text '"
-                                                 << x.text << "'/'" << y.text << "' ms " << x.ms << "/" << y.ms;
-    }
-    if (legacy.outcome != extracted.outcome || legacy.fail != extracted.fail || legacy.frames != extracted.frames)
-        return ::testing::AssertionFailure() << "outcome differs";
-    return ::testing::AssertionSuccess();
-}
-
 // The South pulses the nudge sent, in order
 std::vector<int> NudgePulses(const CalOutcome& o)
 {
@@ -351,36 +326,25 @@ TEST(HighDec, DecLegUnchanged)
 TEST(HighDec, UnknownDecIsLegacy)
 {
     // a mount that reports no Dec (or fails the read) keeps the step for every
-    // leg: the extracted run makes exactly the calls the code before #141 made,
-    // including its failure at 80 deg. Noiseless, except at Dec 0: there a
-    // noiseless run ends its North leg exactly antiparallel to the nudge, and
-    // on this build the cosine rounds past -1, where the twin's unclamped acos
-    // gives NaN and the run's clamped one pi (#154; the parity test covers that
-    // difference). A little noise keeps the Dec 0 comparison exact.
+    // leg: the extracted run sends the West pulses the code before #141 sent and
+    // ends the same way, its failure at 80 deg included. That every other call is
+    // the same too is the parity test's (it runs with the Dec unknown).
     for (int dec : { 0, 45, 75, 80, -80 })
     {
         SimMountConfig c = ProfileMount(dec);
         c.reportDec = false;
-        if (dec == 0)
-        {
-            c.noiseSigmaPx = 0.02;
-            c.seed = 3;
-        }
         CalOutcome legacy = Calibrate<LegacyTwinRun>(c);
         CalOutcome extracted = Calibrate<ExtractedRun>(c);
         SCOPED_TRACE("dec " + std::to_string(dec));
-        EXPECT_TRUE(SameCalls(legacy, extracted));
+        EXPECT_EQ(extracted.outcome, legacy.outcome);
+        EXPECT_EQ(extracted.fail, legacy.fail);
+        EXPECT_EQ(extracted.Moves(Dir::West), legacy.Moves(Dir::West));
         for (int ms : extracted.Moves(Dir::West))
             EXPECT_EQ(ms, kStepMs);
         const Event *d = BeginDebug(extracted);
         ASSERT_NE(d, nullptr);
         EXPECT_EQ(d->text, "RA calibration step 550 ms for Dec Unknown (Dec step 550 ms)\n");
     }
-    // and so does a mount at Dec 0 (with the same noise, for the same reason)
-    SimMountConfig c = ProfileMount(0.);
-    c.noiseSigmaPx = 0.02;
-    c.seed = 3;
-    EXPECT_TRUE(SameCalls(Calibrate<LegacyTwinRun>(c), Calibrate<ExtractedRun>(c)));
 }
 
 TEST(HighDec, WrongDecReading)

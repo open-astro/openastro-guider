@@ -439,6 +439,7 @@ void MyFrame::OnMoveComplete(wxThreadEvent& event_)
         mount->DecrementRequestCount();
 
         Mount::MOVE_RESULT moveResult = event.result;
+        mount->SetLastMoveFailed(moveResult != Mount::MOVE_OK);
 
         mount->LogGuideStepInfo();
 

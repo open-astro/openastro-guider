@@ -17,6 +17,11 @@
  *  where they were. Translated texts, alerts, failure reporting and the
  *  completion (SetCalibration, the profile, the sanity check) stay in Scope.
  *
+ *  #349: the star's drift is fitted over the West and East legs
+ *  (calibration_fit.h) and taken out of the RA and Dec results, a leg that
+ *  lost many frames is measured again, and a failed pulse is sent again. The
+ *  clock, the frame count and the pulse's result come in with each Frame.
+ *
  *  This source code is distributed under the following "BSD" license
  *  Redistribution and use in source and binary forms, with or without
  *  modification, are permitted provided that the following conditions are met:
@@ -47,6 +52,10 @@
 #ifndef CALIBRATION_RUN_H_INCLUDED
 #define CALIBRATION_RUN_H_INCLUDED
 
+#include "calibration_fit.h"
+#include "guide_move_plan.h"
+
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -128,10 +137,22 @@ enum class Fail
     // here instead of reporting Complete on every frame.
     // "Calibration failed: the Dec guide mode was changed from Off during calibration"
     DecModeChanged,
+    // #349: MAX_FAILED_PULSES guide pulses in a row failed, each sent again
+    // "Calibration failed: the mount's guide pulses keep failing"
+    PulsesFailed,
 };
 
 constexpr int MAX_CALIBRATION_STEPS = 60;
 constexpr int MAX_NUDGES = 3;
+// The failed guide pulses in a row that end the calibration (#349): as many as end guiding (#213)
+constexpr int MAX_FAILED_PULSES = guide_move_plan::MAX_FAILED_GUIDE_MOVES;
+// The fewest pulses fast recenter brings the star back East in, unless the West leg's own pulses are fewer (#349):
+// the drift fit needs positions along the East leg
+constexpr int MIN_EAST_PULSES = 4;
+// The frames without a star, over one measured leg (West and East together, or North), above which the leg is
+// measured again (#349). A few are only time, which the drift fit counts; over a long gap the drift does not
+// stay steady (RA periodic error).
+constexpr int MAX_LOST_FRAMES = 10;
 constexpr double NUDGE_TOLERANCE = 2.0;
 constexpr double RATE_UNCALIBRATED = 123e4; // CALIBRATION_RATE_UNCALIBRATED (scope.h)
 
@@ -179,6 +200,17 @@ struct Settings
     bool assumeOrthogonal = false; // m_assumeOrthogonal
     bool fastRecenter = true; // pFrame->pGuider->IsFastRecenterEnabled()
     int maxMovePx = 15; // pFrame->pGuider->GetMaxMovePixels()
+};
+
+// One camera frame with the star found
+struct Frame
+{
+    Pt star; // its position
+    int64_t timeMs = 0; // when it was measured, on a monotonic clock
+    // The camera's frame count. The frames between two of the run's are the ones the star was lost on (or
+    // the camera failed, or the guider was paused): no pulse is sent on those.
+    unsigned int number = 0;
+    bool pulseFailed = false; // the mount did not make the last pulse the run sent
 };
 
 // Reads that cost the mount a request; the run calls them only where the old code did
@@ -313,8 +345,9 @@ public:
     void Begin(const Pt& initialLocation, std::optional<double> declinationRad);
     // The calibration was cleared (Scope::ClearCalibration): the next frame fails with Fail::Cleared
     void Clear();
-    // One camera frame: what Scope::UpdateCalibrationState did with the star's position
-    FrameResult OnFrame(const Pt& currentLocation, const Settings& s, Probe& probe, Sink& sink);
+    // One camera frame: what Scope::UpdateCalibrationState did with the star's position. A frame after a failed
+    // pulse sends that pulse again and does nothing else (#349).
+    FrameResult OnFrame(const Frame& frame, const Settings& s, Probe& probe, Sink& sink);
 
     State state() const { return m_state; }
     const Measured& measured() const { return m_measured; }
@@ -327,6 +360,23 @@ private:
 #endif
         ;
 
+    struct Pulse
+    {
+        Dir dir = Dir::North;
+        int ms = 0;
+    };
+    void SendPulse(Sink& sink, Dir dir, int ms);
+    FrameResult ResendFailedPulse(Sink& sink);
+    void CountLostFrames(unsigned int frameNumber);
+    // Whether the measured leg has to be done again for its lost frames; at most once for each leg
+    bool LegLostTooManyFrames() const { return !m_legRepeated && m_lostFrames > MAX_LOST_FRAMES; }
+    void StartReturnToRepeat(Sink& sink, State returnLeg, int stepMs);
+    void StartWestAgain();
+    void StartNorthAgain(const Frame& frame, const Settings& s, Probe& probe, Sink& sink);
+    void StartBacklashClearing(const Frame& frame, const Settings& s, Probe& probe, Sink& sink);
+    void FinishRaLegs(Sink& sink);
+    void MeasureNorthLeg(const Frame& frame, const Settings& s, Sink& sink);
+
     State m_state = State::Cleared;
     std::optional<double> m_declinationRad; // the mount's Dec at Begin, radians (#141)
     int m_calibrationSteps = 0;
@@ -338,13 +388,31 @@ private:
     Pt m_southStartingLocation; // Needed to be sure nudging is in south-only direction
     Pt m_eastStartingLocation; // For basic sanity check that east moves worked at all
     Pt m_lastLocation;
+    int64_t m_calibrationStartingTimeMs = 0; // when the star was at m_calibrationStartingLocation
     double m_totalSouthAmt = 0.;
     double m_northDirCosX = 0.;
     double m_northDirCosY = 0.;
     bool m_eastAlertShown = false;
 
+    // the pulse the run is waiting for, and the failures in a row (#349)
+    std::optional<Pulse> m_sentPulse;
+    int m_failedPulses = 0;
+
+    // lost frames of the measured leg (#349)
+    std::optional<unsigned int> m_lastFrameNumber;
+    int m_lostFrames = 0;
+    bool m_legRepeated = false; // this is the leg's second time
+    bool m_returningToRepeat = false; // the East or South leg brings the star back to repeat the West or North one
+
+    // the West and East legs' positions and the star drift fitted to them (#349)
+    std::vector<calibration_fit::RaSample> m_raSamples;
+    double m_raPulseMs = 0.; // the West pulses less the East pulses sent
+    double m_driftX = 0.; // px/ms
+    double m_driftY = 0.;
+
     // backlash-related variables
     Pt m_blMarkerPoint;
+    int64_t m_blMarkerTimeMs = 0;
     double m_blExpectedBacklashStep = 0.;
     double m_blLastCumDistance = 0.;
     int m_blAcceptedMoves = 0;

@@ -39,6 +39,7 @@
 #include "calstep_dialog.h"
 #include "image_math.h"
 #include "image_scale.h"
+#include "monotonic_timers.h"
 #include "socket_server.h"
 
 #include <wx/textfile.h>
@@ -1135,10 +1136,15 @@ bool Scope::UpdateCalibrationState(const PHD_Point& currentLocation)
         settings.fastRecenter = pFrame->pGuider->IsFastRecenterEnabled();
         settings.maxMovePx = pFrame->pGuider->GetMaxMovePixels();
 
-        calibration_run::Pt location { currentLocation.X, currentLocation.Y, currentLocation.IsValid() };
+        calibration_run::Frame frame;
+        frame.star = calibration_run::Pt { currentLocation.X, currentLocation.Y, currentLocation.IsValid() };
+        // later than the exposure, but by about as much on every frame, which is all the drift fit needs
+        frame.timeMs = monotonic_timers::ClockMs();
+        frame.number = pFrame->m_frameCounter;
+        frame.pulseFailed = LastMoveFailed();
 
         ScopeCalibrationHost host(this);
-        calibration_run::FrameResult result = m_calRun.OnFrame(location, settings, host, host);
+        calibration_run::FrameResult result = m_calRun.OnFrame(frame, settings, host, host);
 
         switch (result.outcome)
         {
@@ -1194,6 +1200,15 @@ bool Scope::UpdateCalibrationState(const PHD_Point& currentLocation)
                 GuideLog.CalibrationFailed(this, msg);
                 EvtServer.NotifyCalibrationFailed(this, msg);
                 throw ERROR_INFO("Dec guide mode changed from Off during calibration");
+            }
+            case calibration_run::Fail::PulsesFailed:
+            {
+                wxString msg(wxTRANSLATE("Calibration failed: the mount's guide pulses keep failing"));
+                const wxString& translated(wxGetTranslation(msg));
+                pFrame->Alert(translated);
+                GuideLog.CalibrationFailed(this, msg);
+                EvtServer.NotifyCalibrationFailed(this, msg);
+                throw ERROR_INFO("calibration guide pulses keep failing");
             }
             }
             break;
