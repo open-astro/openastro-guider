@@ -263,6 +263,7 @@ bool GuiderMultiStar::SetCurrentPosition(const usImage *pImage, const PHD_Point&
         }
 
         m_massChecker->Reset();
+        m_brighterStarCheck.Reset();
         bError = !m_primaryStar.Find(pImage, m_searchRegion, x, y, pFrame->GetStarFindMode(), GetMinStarHFD(), GetMaxStarHFD(),
                                      pCamera->GetSaturationADU(), Star::FIND_LOGGING_VERBOSE);
     }
@@ -348,6 +349,7 @@ bool GuiderMultiStar::AutoSelect(const wxRect& roi, bool willForceRecal)
         }
 
         m_massChecker->Reset();
+        m_brighterStarCheck.Reset();
 
         if (!m_primaryStar.Find(image, m_searchRegion, newStar.X, newStar.Y, Star::FIND_CENTROID, GetMinStarHFD(),
                                 GetMaxStarHFD(), pCamera->GetSaturationADU(), Star::FIND_LOGGING_VERBOSE))
@@ -582,6 +584,7 @@ bool GuiderMultiStar::UpdateCurrentPosition(const usImage *pImage, GuiderOffset 
             errorInfo->starHFD = 0.0;
             errorInfo->status = StarStatusStr(newStar);
             m_primaryStar.SetError(newStar.GetError());
+            m_brighterStarCheck.Reset(); // the frame before the next one has no star
 
             s_distanceChecker.Activate(monotonic_timers::ClockMs());
             ImageLogger::LogImage(pImage, *errorInfo);
@@ -598,7 +601,17 @@ bool GuiderMultiStar::UpdateCurrentPosition(const usImage *pImage, GuiderOffset 
             pFrame->GetExposureInfo(&exposure, &isAutoExp);
             m_massChecker->SetExposure(exposure, isAutoExp);
             double limits[4];
-            if (m_massChecker->CheckMass(newStar.Mass, m_massChangeThreshold, limits))
+            bool massChanged = m_massChecker->CheckMass(newStar.Mass, m_massChangeThreshold, limits);
+            // by the coordinates: PHD_Point::Distance asserts that both points are valid
+            double moved = hypot(newStar.X - m_primaryStar.X, newStar.Y - m_primaryStar.Y);
+            if (m_brighterStarCheck.IsGuideStar(massChanged, newStar.Mass, limits, moved))
+            {
+                Debug.Write(wxString::Format("UpdateCurrentPosition: brighter, mass new=%.1f exp=%.1f, moved %.2f px: "
+                                             "the same star\n",
+                                             newStar.Mass, limits[1], moved));
+                massChanged = false;
+            }
+            if (massChanged)
             {
                 m_primaryStar.SetError(Star::STAR_MASSCHANGE);
                 errorInfo->starError = Star::STAR_MASSCHANGE;
@@ -620,6 +633,8 @@ bool GuiderMultiStar::UpdateCurrentPosition(const usImage *pImage, GuiderOffset 
                 throw THROW_INFO("massChangeThreshold error");
             }
         }
+        else
+            m_brighterStarCheck.Reset();
 
         const PHD_Point& lockPos = LockPosition();
         double distance;

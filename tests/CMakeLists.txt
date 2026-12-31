@@ -796,8 +796,9 @@ add_executable(test_frame_reject
   ${phd_src_dir}/frame_reject.cpp
   ${phd_src_dir}/multistar_refine.cpp
   ${phd_src_dir}/guiding_stats.cpp
+  ${phd_src_dir}/star_find_core.cpp
 )
-target_include_directories(test_frame_reject PRIVATE ${PHD_TESTS_DIR}/guiding)
+target_include_directories(test_frame_reject PRIVATE ${PHD_TESTS_DIR} ${PHD_TESTS_DIR}/guiding)
 target_link_libraries(test_frame_reject PRIVATE phd_test_common)
 set_property(TARGET test_frame_reject PROPERTY FOLDER "Unit tests")
 add_test(NAME test_frame_reject COMMAND test_frame_reject)

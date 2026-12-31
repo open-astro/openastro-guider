@@ -44,10 +44,8 @@
 #ifndef GUIDER_MULTISTAR_H_INCLUDED
 #define GUIDER_MULTISTAR_H_INCLUDED
 
-namespace frame_reject
-{
-class MassChecker;
-}
+#include "frame_reject.h"
+
 class GuiderMultiStar;
 class GuiderMultiStar : public Guider
 {
@@ -55,6 +53,7 @@ class GuiderMultiStar : public Guider
     std::vector<GuideStar> m_guideStars;
     DescriptiveStats *m_primaryDistStats;
     frame_reject::MassChecker *m_massChecker;
+    frame_reject::BrighterStarCheck m_brighterStarCheck;
     double m_lastPrimaryDistance;
     bool m_multiStarMode;
     bool m_stabilizing;

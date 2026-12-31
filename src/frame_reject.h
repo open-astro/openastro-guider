@@ -76,6 +76,29 @@ private:
     bool m_isAutoExposure;
 };
 
+// How far from its last accepted position a star that got brighter can be and still be the guide star (#342).
+// A brighter neighbour takes over when it comes over the edge of the search region, so further away than this at
+// every region while the field moves up to 3 px between two frames, and up to 6 px at the default region (15 px).
+// The guide star itself moves by the seeing and one correction, and by about 2.1 px a step in a calibration.
+constexpr double SAME_STAR_MAX_PX = 3.0;
+
+// Tells the guide star that gets brighter as cloud clears from another star, for a frame CheckMass rejected
+// (#342): the median is still that of the clouded star then, for about MassChecker's time window.
+class BrighterStarCheck
+{
+public:
+    // For every frame with a star: rejected and limits from CheckMass, moved in px from where the star was last
+    // accepted. True when a rejected star is the guide star: brighter, not dimmer, and within SAME_STAR_MAX_PX.
+    // Above the high limit it is brighter than it has been at all, which a flash of one frame (a satellite, a cosmic
+    // ray) is too, so there the frame before must have been the same.
+    bool IsGuideStar(bool rejected, double mass, const double limits[4], double moved);
+    // For a frame without a star or without the mass check, and for a new star
+    void Reset() { m_brighterBefore = false; }
+
+private:
+    bool m_brighterBefore = false;
+};
+
 // What DistanceChecker reads from the guider for a frame
 struct GuiderStatus
 {

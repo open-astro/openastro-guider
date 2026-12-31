@@ -129,6 +129,14 @@ void MassChecker::Reset()
     m_lowMass = 9e99;
 }
 
+bool BrighterStarCheck::IsGuideStar(bool rejected, double mass, const double limits[4], double moved)
+{
+    bool const brighter = rejected && mass > limits[1] && moved <= SAME_STAR_MAX_PX;
+    bool const same = brighter && (mass <= limits[2] || m_brighterBefore);
+    m_brighterBefore = brighter;
+    return same;
+}
+
 DistanceChecker::DistanceChecker(LogFn log) : m_log(std::move(log)), m_state(ST_GUIDING) { }
 
 void DistanceChecker::Log(const std::string& line) const
