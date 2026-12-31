@@ -241,13 +241,38 @@ TEST(GuidingAssistantMinMove, RaFloorApplies)
     EXPECT_NEAR(r.ra, 0.1, 1e-9);
 }
 
-TEST(GuidingAssistantMinMove, FailedSanityCheckFallsBackToSmartDefault)
+TEST(GuidingAssistantMinMove, AdviceIsCappedAtOneAndAQuarterArcsec)
 {
-    // 0.35 px at 10"/px = 3.5" > 1.25" -> not credible
-    MinMoveRecs r = ComputeMinMoveRecs(JitterDecAxis(120, 0.2), Inputs(10.0));
-    EXPECT_FALSE(r.seeingBased);
-    EXPECT_NEAR(r.dec, 0.42, 1e-12);
-    EXPECT_NEAR(r.ra, 0.42 * 0.65, 1e-12);
+    // 0.8 px * 1.65 = 1.32 -> 1.35 px at 2"/px = 2.7" -> 1.25" = 0.625 px, not the smart default of 0.42
+    MinMoveRecs r = ComputeMinMoveRecs(JitterDecAxis(120, 0.8), Inputs(2.0));
+    EXPECT_TRUE(r.seeingBased);
+    EXPECT_NEAR(r.dec, 0.625, 1e-12);
+    EXPECT_NEAR(r.ra, 0.625 * 0.65, 1e-12);
+    // never below the smallest step of the advice
+    EXPECT_NEAR(ComputeMinMoveRecs(JitterDecAxis(120, 0.2), Inputs(50.0)).dec, 0.05, 1e-12);
+}
+
+TEST(GuidingAssistantMinMove, AdviceNeverGoesDownWhenTheJitterGoesUp)
+{
+    // #352: at 3.87"/px, 0.5" of jitter gave 0.25 px and 0.8" gave 0.19 px, the smart default
+    for (double pxScale : { 0.5, 1.0, 1.49, 1.5, 3.87, 10.0 })
+        for (bool multiStar : { false, true })
+            for (int seconds : { 120, 600 })
+            {
+                MinMoveInputs in = Inputs(pxScale);
+                in.multiStar = multiStar;
+                in.smartDefaultDecMinMove = 0.19;
+                double lastDec = 0., lastRa = 0.;
+                for (double arcsec = 0.05; arcsec < 5.; arcsec += 0.05)
+                {
+                    MinMoveRecs r = ComputeMinMoveRecs(JitterDecAxis(seconds, arcsec / pxScale), in);
+                    ASSERT_GE(r.dec, lastDec) << pxScale << "\"/px, jitter " << arcsec << "\"";
+                    ASSERT_GE(r.ra, lastRa) << pxScale << "\"/px, jitter " << arcsec << "\"";
+                    lastDec = r.dec;
+                    lastRa = r.ra;
+                }
+                EXPECT_NEAR(lastDec * pxScale, 1.25, 1e-9);
+            }
 }
 
 TEST(GuidingAssistantMinMove, NoDataFallsBackToSmartDefault)
@@ -256,20 +281,21 @@ TEST(GuidingAssistantMinMove, NoDataFallsBackToSmartDefault)
     MinMoveRecs r = ComputeMinMoveRecs(empty, Inputs());
     EXPECT_FALSE(r.seeingBased);
     EXPECT_NEAR(r.dec, 0.42, 1e-12);
+    EXPECT_NEAR(r.ra, 0.42 * 0.65, 1e-12);
+    EXPECT_DOUBLE_EQ(r.seeingEstimatePx, 0.);
 }
 
 TEST(GuidingAssistantMinMove, LongRunRemovesDriftUsingSlidingWindows)
 {
     // 6 minutes with a strong 3 px/min dec drift on top of 0.2 px jitter: the
     // raw scatter is several px, but the windowed drift-corrected RMS stays
-    // near the seeing floor. (AxisStats' corrected sigma reads ~0.24 px for
-    // this alternating series; 0.24 * 1.28 rounds up to 0.35.)
+    // the jitter: 0.2 * 1.28 rounds up to 0.30.
     AxisStats dec = JitterDecAxis(360, 0.2, 3.0);
     ASSERT_GT(dec.GetSigma(), 3.0);
     MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
     EXPECT_TRUE(r.seeingBased);
-    EXPECT_LT(r.seeingEstimatePx, 0.25);
-    EXPECT_NEAR(r.dec, 0.35, 1e-9);
+    EXPECT_NEAR(r.seeingEstimatePx, 0.2, 0.01);
+    EXPECT_NEAR(r.dec, 0.30, 1e-9);
 }
 
 // ---------------------------------------------------------------------------

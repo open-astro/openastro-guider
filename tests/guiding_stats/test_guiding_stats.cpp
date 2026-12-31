@@ -20,6 +20,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <random>
+#include <vector>
+
 #include "guiding_stats.h"
 
 // ---------------------------------------------------------------------------
@@ -152,6 +156,32 @@ TEST(AxisStats, LinearFitIsExactOnLinearData)
     EXPECT_DOUBLE_EQ(intercept, 1.);
     EXPECT_DOUBLE_EQ(rsq, 1.); // perfect correlation
     EXPECT_NEAR(sigma, 0., 1e-9); // no residual after removing the fit
+}
+
+TEST(AxisStats, LinearFitSigmaIsTheSpreadAroundTheLine)
+{
+    // #352: the running mean was divided by the total count, so the spread read 10 % too large, and over 60 % in
+    // some runs. Compared with a direct sum over the residuals, for each seed.
+    for (unsigned int seed = 1; seed <= 20; seed++)
+    {
+        std::mt19937 rng(seed);
+        std::normal_distribution<double> noise(0., 0.3);
+        AxisStats ax;
+        std::vector<double> t, y;
+        for (int i = 0; i < 60; i++)
+        {
+            t.push_back(2. * i);
+            y.push_back(0.7 + 0.01 * t.back() + noise(rng));
+            ax.AddGuideInfo(t.back(), y.back(), 0.);
+        }
+        double slope, intercept, sigma;
+        ax.GetLinearFitResults(&slope, &intercept, &sigma);
+        double sum = 0.;
+        for (size_t i = 0; i < t.size(); i++)
+            sum += pow(y[i] - (slope * t[i] + intercept), 2);
+        EXPECT_NEAR(sigma, sqrt(sum / (t.size() - 1)), 1e-12) << "seed " << seed;
+        EXPECT_LE(sigma, ax.GetSigma() + 1e-12) << "seed " << seed; // the line never fits worse than the mean
+    }
 }
 
 TEST(AxisStats, LinearFitDegenerateOnTooFewPoints)

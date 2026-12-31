@@ -186,8 +186,8 @@ double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale, bool decKn
     return FiniteOrZero(3.8197 * fabs(decDriftPxPerMin) * pxScale / cosdec);
 }
 
-// The scatter of the samples in one window: about their linear fit, or about their mean when that is smaller. With
-// little drift against the random movements the drift correction is irrelevant and can degrade the result.
+// The scatter of the samples in one window about their linear fit, or about their mean when there is no fit (all at one
+// time: NaN). The fit's scatter is never the larger one otherwise.
 static double WindowScatter(const AxisStats& window)
 {
     double slope;
@@ -274,11 +274,11 @@ static bool QuietestScatter(const AxisStats& decAxis, double *best)
 
 MinMoveRecs ComputeMinMoveRecs(const AxisStats& decAxis, const MinMoveInputs& in)
 {
-    double bestEstimate = 1000;
+    double bestEstimate = 0.;
     double multiplier_dec = (in.pxScale < 1.5) ? 1.28 : 1.65; // 20% or 10% activity target based on normal distribution
     double minMoveFloor = 0.1;
 
-    QuietestScatter(decAxis, &bestEstimate);
+    bool const measured = QuietestScatter(decAxis, &bestEstimate);
 
     if (in.multiStar)
     {
@@ -292,16 +292,18 @@ MinMoveRecs ComputeMinMoveRecs(const AxisStats& decAxis, const MinMoveInputs& in
     r.seeingEstimatePx = bestEstimate;
     // round up to next multiple of .05, but do not go below 0.05 pixel
     double const unit = 0.05;
-    double roundUpEst = std::max(round(bestEstimate * multiplier_dec / unit + 0.5) * unit, 0.05);
-    // Now apply a sanity check - there are still numerous things that could have gone wrong during the GA
-    if (in.pxScale * roundUpEst <= 1.25) // Min-move below 1.25 arc-sec is credible
+    double roundUpEst = std::max(round(bestEstimate * multiplier_dec / unit + 0.5) * unit, unit);
+    if (measured)
     {
-        r.dec = roundUpEst;
+        // No more than 1.25 arc-sec: more is hardly credible, but the seeing was bad, so the advice stays at the limit.
+        // The smart default used here before is much smaller, so worse seeing got a smaller min-move (#352)
+        double const maxMinMove = in.pxScale > 0. ? std::max(1.25 / in.pxScale, unit) : roundUpEst;
+        r.dec = std::min(roundUpEst, maxMinMove);
         r.seeingBased = true;
     }
     else
     {
-        // Fall back to the smart default min-move for this image scale
+        // Nothing measured: the smart default min-move for this image scale
         r.dec = in.smartDefaultDecMinMove;
         r.seeingBased = false;
     }
