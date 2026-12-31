@@ -1503,6 +1503,32 @@ replaces the 60° limit described under #157 above.
 
 ARA: no code change, unless it matches the `Alert` text.
 
+## 2026-12-31 — a rotator sync no longer turns the calibration (#346, #357)
+
+No new method, event or field. The guider follows the rotator's `mechanicalposition`, which a sync leaves alone,
+and `position` only when the driver has no mechanical angle. A real turn still turns the calibration.
+
+- `guide` with `recalibrate: false` can now calibrate by itself, before it guides and settles, when it is not known
+  how the camera turned since the calibration: once after the update, for a calibration an older version saved with a
+  rotator; when the driver was changed or its `reverse` switched; and after a turn of more than 2° with the driver's
+  `reverse` on, which drivers apply to `mechanicalposition` or not. The events are those of an image scale change on
+  guide start (#255): the `Alert` "The rotator does not tell how the camera has turned since the last calibration. A
+  new calibration is made before guiding starts.", then `StartCalibration` … `CalibrationComplete`, `StartGuiding` and
+  one `SettleDone`. `guiding_assistant_start` cannot calibrate, and fails then as it does after an image scale change;
+  that error text now names both causes.
+- When the rotator's angle cannot be read as guiding starts, guiding goes on with the calibration as it is, with the
+  `Alert` "The rotator angle could not be read. If the rotator has turned since the last calibration, recalibration is
+  needed." The failed read turned the calibration before.
+- A turn now goes the right way when the guide view is not mirrored (a second guide chip with no prism, #357). The
+  calibration tells which it is, if the mount reports its position; otherwise a mirrored view is assumed, as before.
+- `set_rotator_reversed` now says only that the rotator counts the other way, not that the view is unmirrored. A
+  `true` set in an older version keeps its old meaning, and sending `true` again does not change that; `false` and
+  then `true` does. Calibrate again after changing it.
+- "Rotator pos" in the guide log is the mechanical angle.
+
+ARA: no code change needed, but it pauses imaging on every `Alert`, so on these two as well. Allow for a calibration
+in the time a `guide` with `recalibrate: false` may take. Do not send `set_rotator_reversed` true for an unmirrored view.
+
 ## 2026-12-31 — star drift, lost frames and failed pulses in a calibration (#349)
 
 No new method, event or field. The RA angle and rate now come from a fit over the West and East legs that takes the
