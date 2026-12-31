@@ -1914,7 +1914,7 @@ def scenario_ga_lost_star(lane):
     """#344: a long GA run that loses the star for over a minute ends, and the daemon answers. The min-move search ran
     for ever in the main event loop, so no RPC was answered again until the daemon was killed."""
     cli = lane.cli
-    expect(cli.call("get_app_state") == "Guiding", "not guiding")
+    guide_if_stopped(cli)
     mark = cli.mark()
     cli.call("guiding_assistant_start", {"duration_s": GA_LONG_DURATION_S, "measure_backlash": False})
     cli.wait_events(mark, "GuidingAssistantProgress", timeout=60, abort_on=("GuidingAssistantDone",))
@@ -1951,6 +1951,14 @@ def guide_on_kept_calibration(cli):
     expect(done.get("Status") == 0, f"SettleDone {strip(done)}")
 
 
+def guide_if_stopped(cli):
+    """The Guiding Assistant start/stop scenario ends stopped: guide again, on its calibration."""
+    if cli.call("get_app_state") != "Guiding":
+        cli.call("stop_capture")
+        cli.wait_state("Stopped", 30)
+        guide_on_kept_calibration(cli)
+
+
 def scenario_telescope_latency(lane):
     """#142 T2g: every telescope request answered 150 ms late while guiding (started on the kept calibration if the
     scenario before it left capture stopped). Guiding converges after a 3 px move of the
@@ -1959,11 +1967,7 @@ def scenario_telescope_latency(lane):
     latency each, the PUT's) plus 3 x the latency per pulsed axis (the slewing and the two ispulseguiding checks),
     at most 4 x plus a margin."""
     cli, fake = lane.cli, lane.fake
-    # the Guiding Assistant scenario before it ends stopped
-    if cli.call("get_app_state") != "Guiding":
-        cli.call("stop_capture")
-        cli.wait_state("Stopped", 30)
-        guide_on_kept_calibration(cli)
+    guide_if_stopped(cli)
     lat = TELESCOPE_LATENCY_MS
     fake.request("PUT", "/fake/stall", {"device": "telescope", "ms": lat})
     try:
