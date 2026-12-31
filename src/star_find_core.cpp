@@ -502,9 +502,9 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
     if (img.raw)
     {
         // A dark was subtracted, so a full pixel no longer reads full, and full pixels no longer read the same (#355).
-        // The brightest pixels are judged as they were captured
+        // The brightest pixels are judged as they were captured. A 0 has no position: none are collected in Peak mode
         for (int i = 0; i < 3; i++)
-            max3[i] = img.raw[max3Pos[i]];
+            max3[i] = max3[i] ? img.raw[max3Pos[i]] : 0;
         std::sort(max3, max3 + 3, std::greater<unsigned short>());
         mx = max3[0];
     }
