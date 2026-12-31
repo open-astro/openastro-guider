@@ -18,8 +18,10 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 
 namespace ImagingGear
@@ -38,6 +40,8 @@ public:
     virtual bool GetBool(const std::string& path, bool *value) = 0;
     virtual bool GetStringList(const std::string& path, std::vector<std::string> *value) = 0;
     virtual bool GetIntList(const std::string& path, std::vector<int> *value) = 0;
+    // whether the last read failed because the server says the device is not connected (Alpaca 0x407, #341)
+    virtual bool NotConnected() const = 0;
 };
 
 // What the guider is connected to, and the devices the imaging app named;
@@ -64,6 +68,7 @@ class Poller
 {
 public:
     using ReaderFactory = std::function<std::unique_ptr<Reader>(const std::string& host, long port)>;
+    using LogFn = std::function<void(const std::string& line)>; // debug log line; called on the polling thread
 
     struct Timing
     {
@@ -71,10 +76,11 @@ public:
         std::chrono::milliseconds full { 30000 }; // everything, and device discovery
         std::chrono::milliseconds conditions { 60000 }; // INFO: CONDITIONS
         std::chrono::milliseconds retry { 10000 }; // after the server could not be read
+        std::chrono::milliseconds away { 2000 }; // a device that is not connected is asked again; doubles, up to full
     };
 
     // startThread false: nothing runs until PollOnce() is called (tests)
-    Poller(ReaderFactory factory, Timing timing, bool startThread = true);
+    Poller(ReaderFactory factory, Timing timing, bool startThread = true, LogFn log = nullptr);
     ~Poller();
 
     void SetContext(const Context& ctx);
@@ -89,9 +95,14 @@ private:
     void Run();
     // drops what was read from a server the context no longer names
     void Publish(const Context& polled, const Snapshot& snap, std::vector<std::string> lines);
+    // m_away: whether to read a device in a full poll, what its key read said, and whether one says it is back
+    bool Due(Reader& r, const std::string& device) const;
+    void SetAway(const std::string& device, const std::string& name, bool away);
+    bool AnyBack(Reader& r);
 
     ReaderFactory m_factory;
     Timing m_timing;
+    LogFn m_log;
 
     mutable std::mutex m_mutex; // guards the members below; never held during I/O
     std::condition_variable m_wake;
@@ -113,6 +124,15 @@ private:
     std::chrono::steady_clock::time_point m_lastFull, m_lastConditions;
     bool m_needFull = true;
     int m_failedDiscoveries = 0;
+    // Devices ("filterwheel/0") that answered NotConnected (#341): not read, only asked if they are connected, at
+    // first after Timing::away and twice as long each time, then in every full poll. Survives a rediscovery and a
+    // context change; forgotten when the server changes.
+    struct Away
+    {
+        std::chrono::steady_clock::time_point ask;
+        std::chrono::milliseconds step;
+    };
+    std::map<std::string, Away> m_away;
 
     std::thread m_thread;
 };

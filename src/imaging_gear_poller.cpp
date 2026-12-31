@@ -41,11 +41,17 @@ namespace
             return !m_stopping && m_r.GetStringList(p, v);
         }
         bool GetIntList(const std::string& p, std::vector<int> *v) override { return !m_stopping && m_r.GetIntList(p, v); }
+        bool NotConnected() const override { return !m_stopping && m_r.NotConnected(); }
     };
+
+    std::string Device(const char *type, int number)
+    {
+        return std::string(type) + "/" + std::to_string(number);
+    }
 
     std::string Path(const char *type, int number, const char *property)
     {
-        return std::string(type) + "/" + std::to_string(number) + "/" + property;
+        return Device(type, number) + "/" + property;
     }
 
     template<typename T, typename Get>
@@ -80,6 +86,18 @@ namespace
         return ReadString(r, Path(type, number, "name")).value_or("");
     }
 
+    // a device that is away: what was last read from it, or only its name
+    template<typename T>
+    T Kept(Reader& r, const char *type, int n, const std::optional<T>& last)
+    {
+        if (last && last->device == n)
+            return *last;
+        T d;
+        d.device = n;
+        d.name = Name(r, type, n);
+        return d;
+    }
+
     bool Exposing(const std::optional<int>& cameraState)
     {
         // ASCOM CameraState: 1 waiting, 2 exposing
@@ -111,12 +129,15 @@ namespace
         return std::nullopt;
     }
 
-    Telescope ReadTelescope(Reader& r, int n)
+    // The readers set *away when the device's key property (or, for the conditions, every one of them) answers
+    // NotConnected; any other failure, and NotConnected from another property alone, is only a missing value.
+    Telescope ReadTelescope(Reader& r, int n, bool *away)
     {
         Telescope t;
         t.device = n;
         t.name = Name(r, "telescope", n);
         t.focalLengthM = ReadDouble(r, Path("telescope", n, "focallength"));
+        *away = !t.focalLengthM && r.NotConnected();
         t.apertureM = ReadDouble(r, Path("telescope", n, "aperturediameter"));
         return t;
     }
@@ -147,35 +168,48 @@ namespace
 
     // The position readers keep the last value when a read fails, so a
     // network blip isn't taken for a move.
-    void ReadFilterPosition(Reader& r, int n, FilterWheel *fw)
+    void ReadFilterPosition(Reader& r, int n, FilterWheel *fw, bool *away)
     {
         std::optional<int> pos = ReadInt(r, Path("filterwheel", n, "position"));
+        *away = !pos && r.NotConnected();
         if (pos)
             fw->position = *pos >= 0 ? pos : std::nullopt; // -1 while moving
     }
 
-    FilterWheel ReadFilterWheel(Reader& r, int n, const std::optional<FilterWheel>& last)
+    // wasAway: it was not connected until now, so its filters may have been renamed since they were read
+    FilterWheel ReadFilterWheel(Reader& r, int n, const std::optional<FilterWheel>& last, bool wasAway, bool *away)
     {
         FilterWheel fw;
-        fw.device = n;
         if (last && last->device == n)
-            fw.position = last->position;
+            fw = *last; // what a failed read leaves: the names too, or a wheel that comes back has no filter
+        fw.device = n;
         fw.name = Name(r, "filterwheel", n);
-        r.GetStringList(Path("filterwheel", n, "names"), &fw.names);
-        r.GetIntList(Path("filterwheel", n, "focusoffsets"), &fw.focusOffsets);
-        ReadFilterPosition(r, n, &fw);
+        bool const names = r.GetStringList(Path("filterwheel", n, "names"), &fw.names);
+        bool const offsets = r.GetIntList(Path("filterwheel", n, "focusoffsets"), &fw.focusOffsets);
+        ReadFilterPosition(r, n, &fw, away);
+        if (wasAway && !*away)
+        {
+            if (!names)
+                fw.names.clear();
+            if (!offsets)
+                fw.focusOffsets.clear();
+        }
         return fw;
     }
 
-    void ReadRotatorPosition(Reader& r, int n, Rotator *rot)
+    void ReadRotatorPosition(Reader& r, int n, Rotator *rot, bool *away)
     {
-        if (std::optional<double> v = ReadDouble(r, Path("rotator", n, "position")))
-            rot->position = v;
+        std::optional<double> pos = ReadDouble(r, Path("rotator", n, "position"));
+        *away = !pos && r.NotConnected();
+        if (*away)
+            return;
+        if (pos)
+            rot->position = pos;
         if (std::optional<double> v = ReadDouble(r, Path("rotator", n, "mechanicalposition")))
             rot->mechanicalPosition = v;
     }
 
-    Rotator ReadRotator(Reader& r, int n, const std::optional<Rotator>& last)
+    Rotator ReadRotator(Reader& r, int n, const std::optional<Rotator>& last, bool *away)
     {
         Rotator rot;
         rot.device = n;
@@ -186,14 +220,18 @@ namespace
         }
         rot.name = Name(r, "rotator", n);
         rot.reverse = ReadBool(r, Path("rotator", n, "reverse"));
-        ReadRotatorPosition(r, n, &rot);
+        ReadRotatorPosition(r, n, &rot, away);
         return rot;
     }
 
-    void ReadFocuserPosition(Reader& r, int n, Focuser *f)
+    void ReadFocuserPosition(Reader& r, int n, Focuser *f, bool *away)
     {
-        if (std::optional<int> v = ReadInt(r, Path("focuser", n, "position")))
-            f->position = v;
+        std::optional<int> pos = ReadInt(r, Path("focuser", n, "position"));
+        *away = !pos && r.NotConnected();
+        if (*away)
+            return;
+        if (pos)
+            f->position = pos;
         if (std::optional<double> v = ReadDouble(r, Path("focuser", n, "temperature")))
             f->temperature = v;
     }
@@ -213,7 +251,7 @@ namespace
         return cur;
     }
 
-    Focuser ReadFocuser(Reader& r, int n, const std::optional<Focuser>& last)
+    Focuser ReadFocuser(Reader& r, int n, const std::optional<Focuser>& last, bool *away)
     {
         Focuser f;
         f.device = n;
@@ -223,40 +261,50 @@ namespace
             f.temperature = last->temperature;
         }
         f.name = Name(r, "focuser", n);
-        ReadFocuserPosition(r, n, &f);
+        ReadFocuserPosition(r, n, &f, away);
         return f;
     }
 
-    Conditions ReadConditions(Reader& r, int n)
+    Conditions ReadConditions(Reader& r, int n, bool *away)
     {
         Conditions oc;
         oc.device = n;
         oc.name = Name(r, "observingconditions", n);
-        oc.starFwhm = ReadDouble(r, Path("observingconditions", n, "starfwhm"));
-        oc.windSpeed = ReadDouble(r, Path("observingconditions", n, "windspeed"));
-        oc.windGust = ReadDouble(r, Path("observingconditions", n, "windgust"));
-        oc.temperature = ReadDouble(r, Path("observingconditions", n, "temperature"));
-        oc.humidity = ReadDouble(r, Path("observingconditions", n, "humidity"));
-        oc.dewPoint = ReadDouble(r, Path("observingconditions", n, "dewpoint"));
-        oc.pressure = ReadDouble(r, Path("observingconditions", n, "pressure"));
-        oc.cloudCover = ReadDouble(r, Path("observingconditions", n, "cloudcover"));
-        oc.skyQuality = ReadDouble(r, Path("observingconditions", n, "skyquality"));
+        bool any = false, refused = false;
+        auto get = [&](const char *property)
+        {
+            std::optional<double> v = ReadDouble(r, Path("observingconditions", n, property));
+            any |= v.has_value();
+            refused |= !v && r.NotConnected();
+            return v;
+        };
+        oc.starFwhm = get("starfwhm");
+        oc.windSpeed = get("windspeed");
+        oc.windGust = get("windgust");
+        oc.temperature = get("temperature");
+        oc.humidity = get("humidity");
+        oc.dewPoint = get("dewpoint");
+        oc.pressure = get("pressure");
+        oc.cloudCover = get("cloudcover");
+        oc.skyQuality = get("skyquality");
+        *away = refused && !any;
         return oc;
     }
 
-    std::string FilterSuffix(const Snapshot& s)
+    // wheelAway: the position is the one it had when it was last read, not the exposure's
+    std::string FilterSuffix(const Snapshot& s, bool wheelAway)
     {
         if (!s.filterWheel)
             return "";
         const FilterWheel& fw = *s.filterWheel;
-        if (fw.position && *fw.position >= 0 && *fw.position < (int) fw.names.size())
+        if (!wheelAway && fw.position && *fw.position >= 0 && *fw.position < (int) fw.names.size())
             return ", Filter = " + CleanText(fw.names[*fw.position]);
         return ", Filter = unknown";
     }
 }
 
-Poller::Poller(ReaderFactory factory, Timing timing, bool startThread)
-    : m_factory(std::move(factory)), m_timing(timing), m_lastConditions(std::chrono::steady_clock::now())
+Poller::Poller(ReaderFactory factory, Timing timing, bool startThread, LogFn log)
+    : m_factory(std::move(factory)), m_timing(timing), m_log(std::move(log)), m_lastConditions(std::chrono::steady_clock::now())
 {
     if (startThread)
         m_thread = std::thread(&Poller::Run, this);
@@ -315,6 +363,38 @@ void Poller::Publish(const Context& polled, const Snapshot& snap, std::vector<st
         m_lines.pop_front();
 }
 
+bool Poller::Due(Reader& r, const std::string& device) const
+{
+    // Connected is the one property a disconnected device answers without an error; it is only ever read
+    return !m_away.count(device) || ReadBool(r, device + "/connected").value_or(false);
+}
+
+void Poller::SetAway(const std::string& device, const std::string& name, bool away)
+{
+    if (away ? !m_away.insert({ device, { std::chrono::steady_clock::now() + m_timing.away, m_timing.away } }).second
+             : m_away.erase(device) == 0)
+        return; // no change
+    if (!m_log)
+        return;
+    std::string line = "Imaging gear: " + device + " (" + (name.empty() ? "unknown" : name) + ") ";
+    m_log(line + (away ? "is not connected; not read until it is" : "is connected again"));
+}
+
+bool Poller::AnyBack(Reader& r)
+{
+    const auto now = std::chrono::steady_clock::now();
+    bool back = false;
+    for (auto& [device, a] : m_away)
+    {
+        if (now < a.ask || a.step >= m_timing.full) // the full polls ask from then on
+            continue;
+        a.step *= 2;
+        a.ask = now + a.step;
+        back |= ReadBool(r, device + "/connected").value_or(false);
+    }
+    return back;
+}
+
 std::chrono::milliseconds Poller::PollOnce()
 {
     Context ctx;
@@ -332,6 +412,7 @@ std::chrono::milliseconds Poller::PollOnce()
         m_work.source = Source::NotAlpaca;
         m_exposing = false;
         m_needFull = true;
+        m_away.clear();
         Publish(ctx, m_work, {});
         return m_timing.fast;
     }
@@ -343,14 +424,18 @@ std::chrono::milliseconds Poller::PollOnce()
             m_work = Snapshot(); // another server's gear is no "last known" value
             m_reported = Snapshot();
             m_failedDiscoveries = 0;
+            m_away.clear();
         }
         m_reader = m_factory(ctx.host, ctx.port);
         m_readerContext = ctx;
         m_needFull = true;
     }
     StoppableReader r(*m_reader, m_stopping);
+    bool away = false;
+    const std::optional<Camera> lastCamera = m_work.camera;
+    bool readCamera = m_camera && !m_away.count(Device("camera", *m_camera));
 
-    if (m_needFull || now - m_lastFull >= m_timing.full)
+    if (m_needFull || now - m_lastFull >= m_timing.full || AnyBack(r))
     {
         std::vector<ConfiguredDevice> devices;
         if (!r.ConfiguredDevices(&devices))
@@ -381,18 +466,35 @@ std::chrono::milliseconds Poller::PollOnce()
         if (camera != m_camera)
             m_exposing = false; // another camera's exposure is no end or start of this one's
         m_camera = camera;
-        if (m_selection.telescope)
-            s.telescope = ReadTelescope(r, *m_selection.telescope);
+        // reads a device, unless it is away
+        auto refresh = [&](auto& dest, const auto& last, const std::optional<int>& n, const char *type, auto read)
+        {
+            if (!n)
+                return;
+            if (!Due(r, Device(type, *n)))
+            {
+                dest = Kept(r, type, *n, last);
+                return;
+            }
+            dest = read(*n);
+            SetAway(Device(type, *n), dest->name, away);
+        };
+        refresh(s.telescope, m_work.telescope, m_selection.telescope, "telescope",
+                [&](int n) { return ReadTelescope(r, n, &away); });
+        // its CameraState, read below in every poll, says whether the camera is away
         if (m_camera)
-            s.camera = ReadCamera(r, *m_camera);
-        if (m_selection.filterWheel)
-            s.filterWheel = ReadFilterWheel(r, *m_selection.filterWheel, m_work.filterWheel);
-        if (m_selection.rotator)
-            s.rotator = ReadRotator(r, *m_selection.rotator, m_work.rotator);
-        if (m_selection.focuser)
-            s.focuser = ReadFocuser(r, *m_selection.focuser, m_work.focuser);
-        if (m_selection.conditions)
-            s.conditions = ReadConditions(r, *m_selection.conditions);
+        {
+            readCamera = Due(r, Device("camera", *m_camera));
+            s.camera = readCamera ? ReadCamera(r, *m_camera) : Kept(r, "camera", *m_camera, m_work.camera);
+        }
+        refresh(s.filterWheel, m_work.filterWheel, m_selection.filterWheel, "filterwheel", [&](int n)
+                { return ReadFilterWheel(r, n, m_work.filterWheel, m_away.count(Device("filterwheel", n)) > 0, &away); });
+        refresh(s.rotator, m_work.rotator, m_selection.rotator, "rotator",
+                [&](int n) { return ReadRotator(r, n, m_work.rotator, &away); });
+        refresh(s.focuser, m_work.focuser, m_selection.focuser, "focuser",
+                [&](int n) { return ReadFocuser(r, n, m_work.focuser, &away); });
+        refresh(s.conditions, m_work.conditions, m_selection.conditions, "observingconditions",
+                [&](int n) { return ReadConditions(r, n, &away); });
 
         m_work = s;
         m_lastFull = now;
@@ -401,25 +503,42 @@ std::chrono::milliseconds Poller::PollOnce()
     }
     else
     {
-        if (m_work.filterWheel)
-            ReadFilterPosition(r, *m_selection.filterWheel, &*m_work.filterWheel);
-        if (m_work.rotator)
-            ReadRotatorPosition(r, *m_selection.rotator, &*m_work.rotator);
-        if (m_work.focuser)
-            ReadFocuserPosition(r, *m_selection.focuser, &*m_work.focuser);
+        auto update = [&](auto& dev, const char *type, auto read)
+        {
+            if (!dev || m_away.count(Device(type, dev->device)))
+                return;
+            read(r, dev->device, &*dev, &away);
+            SetAway(Device(type, dev->device), dev->name, away);
+        };
+        update(m_work.filterWheel, "filterwheel", ReadFilterPosition);
+        update(m_work.rotator, "rotator", ReadRotatorPosition);
+        update(m_work.focuser, "focuser", ReadFocuserPosition);
     }
 
     std::vector<std::string> lines = EquipmentChangeLines(m_reported, m_work);
     m_reported = KeepSettled(m_reported, m_work);
 
-    if (m_camera)
+    if (m_camera && readCamera)
     {
         std::optional<int> state = ReadInt(r, Path("camera", *m_camera, "camerastate"));
+        away = !state && r.NotConnected();
+        SetAway(Device("camera", *m_camera), m_work.camera->name, away);
+        if (away)
+        {
+            // its settings as last read, whichever poll found it gone; its live readings are unknown
+            if (lastCamera && lastCamera->device == *m_camera)
+                m_work.camera = lastCamera;
+            m_work.camera->coolerOn.reset();
+            m_work.camera->sensorTemp.reset();
+        }
         if (state)
         {
             bool exposing = Exposing(state);
             if (exposing && !m_exposing)
-                lines.push_back("INFO: IMAGING EXPOSURE start, Duration = unknown" + FilterSuffix(m_work));
+                lines.push_back(
+                    "INFO: IMAGING EXPOSURE start, Duration = unknown" +
+                    FilterSuffix(m_work,
+                                 m_work.filterWheel && m_away.count(Device("filterwheel", m_work.filterWheel->device))));
             else if (!exposing && m_exposing)
             {
                 std::optional<double> d = ReadDouble(r, Path("camera", *m_camera, "lastexposureduration"));
@@ -430,7 +549,7 @@ std::chrono::milliseconds Poller::PollOnce()
             m_exposing = exposing;
         }
     }
-    else
+    else if (!m_camera)
         m_exposing = false;
 
     if (m_work.conditions && now - m_lastConditions >= m_timing.conditions)

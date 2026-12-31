@@ -55,6 +55,7 @@ private:
     std::stringstream m_response;
     wxMutex m_mutex;
     bool m_logRequests = true;
+    bool m_logNotConnected = true;
     static thread_local bool t_quietRequests; // QuietRequests
     int m_getAttempts = 3;
     long m_timeoutMs = 30000; // the whole request's curl timeout (SetTimeoutMs); AlpacaRequestLimits restores it
@@ -94,6 +95,8 @@ public:
     // and no debug log lines for successful GETs (failures are still logged).
     void SetTimeoutMs(long totalMs, long connectMs);
     void SetLogRequests(bool log);
+    // false: a GET answered with NotConnected (0x407) is not logged; the caller logs the change instead (#341)
+    void SetLogNotConnected(bool log);
     // GET attempts when the server drops the connection (default 3)
     void SetGetAttempts(int attempts);
 

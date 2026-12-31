@@ -53,6 +53,8 @@ the gear lane, on a fake that answers ImageBytes (no calibration but the camera-
   server change (#236)    set_alpaca_server to a second fake, nothing connected: the imaging-gear reader reads the
                           new server at once, with no other call to wake it, and get_imaging_gear never reports the
                           server it left (unavailable until the new one is read)
+  imaging gear away       a filter wheel and a focuser on a fake of their own answer 1031: one debug log line each, only
+  (#341)                  `connected` asked meanwhile, the last values kept, and read again once they are back
 
 the faults lane, on a fake that answers ImageBytes, with one calibration (a long calibration step, so it is quick):
 
@@ -255,8 +257,6 @@ def settle_events(cli, start, quiet_s=1.0, timeout=10.0):
     return cli.events_since(start)
 
 
-def names_of(evs, skip=("LoopingExposures", "GuideStep", "Settling", "StarSelected", "GuidingAssistantProgress")):
-    return [e["Event"] for e in evs if e["Event"] not in skip]
 def mark_after_config_events(cli):
     """cli.mark() for a step that must show its own ConfigurationChange. The guider sends none while the one of an
     earlier call is a moment old (EventServer::NotifyConfigurationChange), so without the wait the step's was
@@ -265,6 +265,8 @@ def mark_after_config_events(cli):
     return cli.mark()
 
 
+def names_of(evs, skip=("LoopingExposures", "GuideStep", "Settling", "StarSelected", "GuidingAssistantProgress")):
+    return [e["Event"] for e in evs if e["Event"] not in skip]
 
 
 def alerts(evs, text=None):
@@ -2707,11 +2709,77 @@ def scenario_imaging_gear_server_change(lane):
     return "; ".join(out)
 
 
+def scenario_imaging_gear_disconnected(lane):
+    """#341: a filter wheel and a focuser the server says are not connected are not read every 2 s (each read was an
+    error in the debug log, about 5000 an hour): one line each when they go and when they come back, only their
+    `connected` is asked meanwhile, and nothing is ever written to them."""
+    cli = lane.cli
+    fake = e2e.Fake(free_port(), lane.work, FAKE_ARGS + ("--imaging-gear",), log_name="fake_alpaca-341.log")
+    base = cli.call("get_profile")
+    name = f"e2e {lane.name} 341 {int(time.time())}"
+    cli.call("create_profile", {"name": name, "select": True})
+    devices = ("filterwheel", "focuser")
+
+    def wait_gear(what, want, timeout):
+        deadline = time.time() + timeout
+        while True:
+            g = cli.call("get_imaging_gear")
+            got = ((g.get("filter_wheel") or {}).get("filter"), (g.get("focuser") or {}).get("position"))
+            if got == want:
+                return
+            expect(time.time() < deadline, f"{what}: get_imaging_gear reads {got} after {timeout} s, expected {want}")
+            time.sleep(0.25)
+
+    def requests():
+        r = fake.request("GET", "/fake/requests?clear=1")
+        return {d: r.get("requests", r).get(d, {}) for d in devices}
+
+    try:
+        cli.call("set_alpaca_server", {"host": fake.host, "port": fake.port, "camera_device": 0, "telescope_device": 0})
+        wait_gear("connected", ("L", 12000), 15)
+
+        # gone: noticed by the next read, 2 s at most
+        lane.debug.mark()
+        fake.request("PUT", "/fake/gear", {"connected": "false"})
+        lane.debug.wait(r"Imaging gear: \w+/0 \(Fake [\w ]+\) is not connected", 10, lane.daemon, count=2)
+        requests()
+        time.sleep(7)
+        asked = requests()
+        text = lane.debug.text()
+        errors = [x for x in text.splitlines() if "ErrorNumber=1031" in x]
+        expect(not errors, f"{len(errors)} debug log lines for reads of a device that is not connected: {errors[:2]}")
+        gone = re.findall(r"Imaging gear: (\w+)/0 .* is not connected", text)
+        expect(sorted(gone) == sorted(devices), f"'is not connected' lines for {gone}")
+        for d in devices:
+            expect(set(asked[d]) == {"GET connected"} and asked[d]["GET connected"] <= 3,
+                   f"requests to the disconnected {d} in 7 s: {asked[d]}, expected GET connected, at most 3")
+        wait_gear("not connected, the last values", ("L", 12000), 1)
+
+        # back, at another filter and position: read again at the next question or full read, 30 s at most
+        lane.debug.mark()
+        fake.request("PUT", "/fake/gear", {"connected": "true", "position": 4, "focus": 12500})
+        t = time.time()
+        wait_gear("connected again", ("Ha", 12500), 40)
+        back = time.time() - t
+        lines = re.findall(r"Imaging gear: (\w+)/0 .* is connected again", lane.debug.text())
+        expect(sorted(lines) == sorted(devices), f"'is connected again' lines for {lines}")
+        puts = [k for d in devices for k in requests()[d] if k.startswith("PUT")]
+        expect(not puts, f"the guider wrote to the imaging gear: {puts}")
+    finally:
+        cli.call("set_profile", {"id": base["id"]})
+        cli.call("delete_profile", {"name": name})
+        fake.stop()
+    return (f"not connected for 7 s: {asked}, one debug log line each and no 1031 line; back at another filter and "
+            f"position, read again after {back:.0f} s")
+
+
 def run_gear(lane, args):
     lane.start_fake()
     lane.start_daemon()
     lane.step("set_alpaca_server moves the imaging-gear reader (#236)",
               lambda: scenario_imaging_gear_server_change(lane))
+    lane.step("imaging gear that is not connected is left alone (#341)",
+              lambda: scenario_imaging_gear_disconnected(lane))
     scale_ok = False
     if lane.step("connect side effects (set_connected, get_connected, #139 latch, refusals)",
                  lambda: scenario_connect_side_effects(lane)):

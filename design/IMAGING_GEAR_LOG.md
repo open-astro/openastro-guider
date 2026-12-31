@@ -57,12 +57,17 @@ INFO: CONDITIONS Seeing = 2.4 arc-sec, Wind speed = 5.1 m/s, Wind gust = 8.0 m/s
   it moves back to the filter it left). A position read that fails keeps the last value, so a
   network blip is not taken for a move. Switching to another wheel, rotator or focuser (a device
   override, below) is not a move either: no line.
+- A device that answers that it is not connected (Alpaca 1031) is not read again until it is connected (#341): the
+  reader asks only its `Connected`, after 2, 4, 8 and 16 s and then every 30 s, and never writes it. The last filter,
+  positions and camera settings are kept meanwhile, and a change made while it was away is one line when it is back.
+  The section header shows the last filter meanwhile, the exposure lines `Filter = unknown`.
 - `EQUIPMENT Rotator position` when the position changes at 0.1 deg resolution.
 - `EQUIPMENT Focuser position` when the focuser position changes (not for temperature drift alone).
 - `IMAGING EXPOSURE start` when the imaging camera's `CameraState` becomes waiting/exposing, and
   `end` when it leaves that state. Alpaca reports the requested duration of a running exposure
   nowhere, so `start` always has `Duration = unknown`; `end` has `LastExposureDuration`.
-  `, Filter = ...` is present only when there is a filter wheel. Exposures shorter than the
+  `, Filter = ...` is present only when there is a filter wheel; it is `unknown` while the wheel is not connected.
+  Exposures shorter than the
   poll interval (2 s) can be missed.
 - `CONDITIONS` once a minute, only when there is an ObservingConditions device.
 - Lines queued between sections are dropped when the next header is written.

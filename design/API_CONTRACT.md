@@ -1501,6 +1501,20 @@ No new method, field or event. A `capture_single_frame` whose frame after a came
 
 ARA: no code change needed. Its camera fault is no longer closed by a frame that failed.
 
+## 2026-12-31 — imaging gear that is not connected (#341)
+
+No new method, field or event. The imaging-gear reader no longer reads a device every 2 s that answers NotConnected
+(Alpaca 1031); it asks its `Connected` after 2, 4, 8 and 16 s and then every 30 s, and reads the device again once that
+is true. It still only reads.
+
+- `get_imaging_gear`: a filter wheel, rotator or focuser that is not connected keeps its last values, as before. An
+  imaging camera keeps its settings, with `cooler_on` and `sensor_temp_c` `null`. A telescope has no focal length or
+  aperture meanwhile, so `pixel_scale_arcsec` and `guide_train` are `null` too. Up to 30 s can pass before a device
+  that is connected again shows its new values.
+- The guide log writes an exposure that starts while the filter wheel is not connected with `Filter = unknown`.
+
+ARA: no code change needed.
+
 ## 2026-12-31 — Guiding Assistant figures (#344, #345, #352, #354)
 
 No field is added, removed or renamed in `guiding_assistant_get_status` or the `GuidingAssistant…` events.
