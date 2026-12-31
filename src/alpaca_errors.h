@@ -33,6 +33,9 @@ const int kAcquisitionFailuresBeforeReconnect = 3;
 // connected: the camera must be disconnected and reconnected (issue #103).
 bool CaptureNeedsReconnect(long errorNumber);
 
+// CURLE_COULDNT_RESOLVE_HOST, a CallError's curlCode when the server's name has no address: nothing was sent
+// (RequestRefused, #349). alpaca_client.cpp checks it against curl.h.
+const long kCurlCouldntResolveHost = 6;
 // CURLE_COULDNT_CONNECT, a CallError's curlCode when the server refused the connection:
 // nothing is listening on the Alpaca port (#190). alpaca_client.cpp checks it against curl.h.
 const long kCurlCouldntConnect = 7;
@@ -108,6 +111,12 @@ struct CallError
     std::string message; // raw bytes from the server or curl, not necessarily valid UTF-8
     long curlCode = 0; // the curl error (CURLcode) of a Transport failure; 0 otherwise
 };
+
+// Whether the server certainly did not act on a failed PUT, so that sending it again cannot do it twice (a
+// calibration pulse, #349): it answered with an error, or the request never reached it (no address, connection
+// refused, no curl handle). False when the outcome is unknown: a timeout, a lost, cut or unreadable reply, or a
+// request given up on, any of which can follow a request the server carried out. False for Kind::None too.
+bool RequestRefused(const CallError& error);
 
 // The cap, in bytes, on a reason built by CallErrorReason or OneLine.
 const std::size_t kReasonMaxBytes = 200;

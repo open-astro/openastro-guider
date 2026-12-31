@@ -581,6 +581,7 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
 {
     MOVE_RESULT result = MOVE_OK;
     bool limitReached = false;
+    bool pulseRefused = false;
 
     try
     {
@@ -605,6 +606,7 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
 
         if (plan.refused)
         {
+            pulseRefused = true;
             throw THROW_INFO("Guiding disabled");
         }
 
@@ -629,7 +631,7 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
         // Actually do the guide
         if (duration > 0)
         {
-            result = Guide(direction, duration);
+            result = Guide(direction, duration, &pulseRefused);
             if (result != MOVE_OK)
             {
                 throw ERROR_INFO("guide failed");
@@ -643,6 +645,9 @@ Mount::MOVE_RESULT Scope::MoveAxis(GUIDE_DIRECTION direction, int duration, unsi
             result = MOVE_ERROR;
         duration = 0;
     }
+
+    if ((moveOptions & MOVEOPT_MANUAL) == 0)
+        m_lastPulseRefused = pulseRefused;
 
     Debug.Write(wxString::Format("Move returns status %d, amount %d\n", result, duration));
 
@@ -1141,7 +1146,7 @@ bool Scope::UpdateCalibrationState(const PHD_Point& currentLocation)
         // later than the exposure, but by about as much on every frame, which is all the drift fit needs
         frame.timeMs = monotonic_timers::ClockMs();
         frame.number = pFrame->m_frameCounter;
-        frame.pulseFailed = LastMoveFailed();
+        frame.pulseRefused = m_lastPulseRefused;
 
         ScopeCalibrationHost host(this);
         calibration_run::FrameResult result = m_calRun.OnFrame(frame, settings, host, host);

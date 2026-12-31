@@ -109,6 +109,8 @@ enum class State
     ClearBacklash,
     GoNorth,
     GoSouth,
+    ReturnEast, // back to where the West leg began, to measure it again (#349)
+    ReturnSouth, // the same for the North leg
     NudgeSouth,
     Complete
 };
@@ -137,15 +139,15 @@ enum class Fail
     // here instead of reporting Complete on every frame.
     // "Calibration failed: the Dec guide mode was changed from Off during calibration"
     DecModeChanged,
-    // #349: MAX_FAILED_PULSES guide pulses in a row failed, each sent again
+    // #349: the mount refused MAX_REFUSED_PULSES guide pulses in a row, each sent again
     // "Calibration failed: the mount's guide pulses keep failing"
     PulsesFailed,
 };
 
 constexpr int MAX_CALIBRATION_STEPS = 60;
 constexpr int MAX_NUDGES = 3;
-// The failed guide pulses in a row that end the calibration (#349): as many as end guiding (#213)
-constexpr int MAX_FAILED_PULSES = guide_move_plan::MAX_FAILED_GUIDE_MOVES;
+// The refused guide pulses in a row that end the calibration (#349): as many as the failed ones that end guiding (#213)
+constexpr int MAX_REFUSED_PULSES = guide_move_plan::MAX_FAILED_GUIDE_MOVES;
 // The fewest pulses fast recenter brings the star back East in, unless the West leg's own pulses are fewer (#349):
 // the drift fit needs positions along the East leg
 constexpr int MIN_EAST_PULSES = 4;
@@ -210,7 +212,9 @@ struct Frame
     // The camera's frame count. The frames between two of the run's are the ones the star was lost on (or
     // the camera failed, or the guider was paused): no pulse is sent on those.
     unsigned int number = 0;
-    bool pulseFailed = false; // the mount did not make the last pulse the run sent
+    // The mount certainly did not take the last pulse the run sent. A pulse that ran late or whose reply was lost
+    // is not refused: it most likely moved the star, and sending it again would move it twice for one step.
+    bool pulseRefused = false;
 };
 
 // Reads that cost the mount a request; the run calls them only where the old code did
@@ -345,7 +349,7 @@ public:
     void Begin(const Pt& initialLocation, std::optional<double> declinationRad);
     // The calibration was cleared (Scope::ClearCalibration): the next frame fails with Fail::Cleared
     void Clear();
-    // One camera frame: what Scope::UpdateCalibrationState did with the star's position. A frame after a failed
+    // One camera frame: what Scope::UpdateCalibrationState did with the star's position. A frame after a refused
     // pulse sends that pulse again and does nothing else (#349).
     FrameResult OnFrame(const Frame& frame, const Settings& s, Probe& probe, Sink& sink);
 
@@ -366,7 +370,8 @@ private:
         int ms = 0;
     };
     void SendPulse(Sink& sink, Dir dir, int ms);
-    FrameResult ResendFailedPulse(Sink& sink);
+    FrameResult ResendRefusedPulse(Sink& sink);
+    bool SendPulseBack(Sink& sink, Dir dir, const StepRecord& info, Message message);
     void CountLostFrames(unsigned int frameNumber);
     // Whether the measured leg has to be done again for its lost frames; at most once for each leg
     bool LegLostTooManyFrames() const { return !m_legRepeated && m_lostFrames > MAX_LOST_FRAMES; }
@@ -394,15 +399,14 @@ private:
     double m_northDirCosY = 0.;
     bool m_eastAlertShown = false;
 
-    // the pulse the run is waiting for, and the failures in a row (#349)
+    // the pulse the run is waiting for, and the refusals in a row (#349)
     std::optional<Pulse> m_sentPulse;
-    int m_failedPulses = 0;
+    int m_refusedPulses = 0;
 
     // lost frames of the measured leg (#349)
     std::optional<unsigned int> m_lastFrameNumber;
     int m_lostFrames = 0;
     bool m_legRepeated = false; // this is the leg's second time
-    bool m_returningToRepeat = false; // the East or South leg brings the star back to repeat the West or North one
 
     // the West and East legs' positions and the star drift fitted to them (#349)
     std::vector<calibration_fit::RaSample> m_raSamples;

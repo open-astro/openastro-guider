@@ -102,6 +102,9 @@ small control endpoint and is off until used, so the default behaviour is unchan
         endpoint (a kill that lands while the guider waits on it, #211). count=N
         stalls only the next N requests it applies to, then clears itself (one hung
         request, #142 T2g); without it the stall stays until cleared.
+    PUT /fake/pulse_tail  ms=<N>
+        IsPulseGuiding stays true until N ms after the end of each later pulse, which moves
+        the star as usual (a mount that reports its pulses done late, #349); ms=0 clears it.
     GET /fake/requests[?clear=1]
         The requests each device received since the last clear, per endpoint, as
         {"camera": {"GET imageready": n, ...}, "telescope": {"PUT pulseguide": n, ...}};
@@ -342,6 +345,7 @@ scope_unplugged = {"on": False, "error": 1280, "delay_ms": 0, "connect_delay_ms"
 STALE_FAILING_CALLS = ("startexposure", "imageready", "imagearray")
 stall_ms = {"camera": 0, "telescope": 0}
 stall_call = {"camera": "", "telescope": ""}  # "": every endpoint of the device
+pulse_tail = {"ms": 0, "until": 0.0}  # /fake/pulse_tail, and when IsPulseGuiding clears (time.monotonic)
 stall_count = {"camera": 0, "telescope": 0}  # 0: every request until cleared; N: the next N requests only
 # GET /fake/requests: device -> "<METHOD> <endpoint>" -> requests since the last clear
 requests = {"camera": collections.Counter(), "telescope": collections.Counter()}
@@ -648,7 +652,6 @@ SCOPE_PROPS = {
     "canpulseguide": True,
     "canslew": True,
     "canslewasync": True,
-    "ispulseguiding": False,
     "slewing": False,
     "guideratedeclination": GUIDE_RATE_DEG_S,
     "guideraterightascension": GUIDE_RATE_DEG_S,
@@ -674,6 +677,8 @@ def apply_pulse(direction, duration_ms):
     times cos(Dec) with --cos-dec, Dec less the backlash a reversal has to take up."""
     with state_lock:
         pulses.append({"direction": direction, "duration": duration_ms})
+        if pulse_tail["ms"] > 0:
+            pulse_tail["until"] = time.monotonic() + (duration_ms + pulse_tail["ms"]) / 1000.0
         moving_ms = duration_ms
         if direction in (0, 1) and DEC_BACKLASH_MS > 0.0:
             north = direction == 0
@@ -852,6 +857,7 @@ class Handler(BaseHTTPRequestHandler):
                     stall_ms[device] = 0
                     stall_call[device] = ""
                     stall_count[device] = 0
+                pulse_tail["ms"] = 0
                 hold["frames"] = 0
                 hold["held"] = False
                 clouds.update(frames=0)
@@ -901,6 +907,8 @@ class Handler(BaseHTTPRequestHandler):
                 stall_ms[device] = max(0, int(params.get("ms", "0")))
                 stall_call[device] = params.get("call", "")
                 stall_count[device] = max(0, int(params.get("count", "0")))
+            elif method == "PUT" and name == "/fake/pulse_tail":
+                pulse_tail["ms"] = max(0, int(params.get("ms", "0")))
             elif method == "PUT" and name == "/fake/size":
                 set_size(int(params.get("w", W)), int(params.get("h", H)))
             elif method == "PUT" and name == "/fake/rotator":
@@ -987,6 +995,9 @@ class Handler(BaseHTTPRequestHandler):
             if sprop == "rightascension":
                 with state_lock:
                     return self.reply(ra_at(time.monotonic()))
+            if sprop == "ispulseguiding":
+                with state_lock:
+                    return self.reply(time.monotonic() < pulse_tail["until"])
             if sprop == "slewing":
                 with state_lock:
                     return self.reply(slewing_now())

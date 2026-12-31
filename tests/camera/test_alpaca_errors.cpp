@@ -575,3 +575,23 @@ TEST(CaptureFailureTracker, AlpacaCallErrorsCountByNumber)
     EXPECT_EQ(t.OnFailure(MakeCallError(Kind::Alpaca, 200, 1280, "drop")), CaptureFailureAction::Alert);
     EXPECT_EQ(t.OnFailure(MakeCallError(Kind::Alpaca, 200, 1280, "drop")), CaptureFailureAction::Reconnect);
 }
+
+// #349: which failed PUTs may be sent again
+TEST(RequestRefused, AnErrorAnswerOrARequestThatNeverArrived)
+{
+    EXPECT_TRUE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Alpaca, 200, 1280, "motor error")));
+    EXPECT_TRUE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Http, 500, 0, "driver error")));
+    EXPECT_TRUE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Transport, 0, 0, "x", kCurleCouldntConnect)));
+    EXPECT_TRUE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Transport, 0, 0, "x", kCurleCouldntResolveHost)));
+    EXPECT_TRUE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Transport, 0, 0, "curl not initialized")));
+}
+
+TEST(RequestRefused, NotWhenTheServerMayHaveActed)
+{
+    const long kCurleSendError = 55; // CURLE_SEND_ERROR
+    for (long curlCode : { kCurleOperationTimedOut, kCurleGotNothing, kCurleRecvError, kCurlePartialFile, kCurleSendError,
+                           AlpacaErrors::kCurlAbortedByCallback })
+        EXPECT_FALSE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Transport, 0, 0, "x", curlCode))) << curlCode;
+    EXPECT_FALSE(AlpacaErrors::RequestRefused(MakeCallError(Kind::Parse, 200, 0, "bad JSON")));
+    EXPECT_FALSE(AlpacaErrors::RequestRefused(AlpacaErrors::CallError())); // the call succeeded
+}

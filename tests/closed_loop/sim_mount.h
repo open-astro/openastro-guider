@@ -23,6 +23,8 @@
 #ifndef CLOSED_LOOP_SIM_MOUNT_H
 #define CLOSED_LOOP_SIM_MOUNT_H
 
+#include "alpaca_errors.h"
+
 #include <cstdint>
 #include <optional>
 #include <random>
@@ -110,9 +112,12 @@ public:
     double TimeMs() const { return m_timeMs; }
     unsigned int FrameNumber() const { return m_frameNumber; }
 
-    // The next count pulses fail: they take their time but do not move the mount
-    void FailPulses(int count) { m_failPulses = count; }
-    bool LastPulseFailed() const { return m_lastPulseFailed; }
+    // The next count PulseGuide calls fail with error. moved: the mount makes the pulse all the same (its reply
+    // was lost); otherwise it only takes its time.
+    void FailPulses(int count, const AlpacaErrors::CallError& error, bool moved);
+    // The mount answers the next count pulses with an Alpaca error and does not make them
+    void RefusePulses(int count);
+    const AlpacaErrors::CallError& LastPulseError() const { return m_lastPulseError; }
     int FailedPulses() const { return m_failedPulses; }
 
     // Moves the star in the image without a pulse (drift, a bump)
@@ -162,7 +167,9 @@ private:
     int m_loseNext = 0;
     int m_failPulses = 0;
     int m_failedPulses = 0;
-    bool m_lastPulseFailed = false;
+    AlpacaErrors::CallError m_failPulsesError;
+    bool m_failPulsesMoved = false;
+    AlpacaErrors::CallError m_lastPulseError; // Kind::None after a good pulse
     std::mt19937_64 m_rng;
     bool m_haveSpare = false;
     double m_spare = 0.;

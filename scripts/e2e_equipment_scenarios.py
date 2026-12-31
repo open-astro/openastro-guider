@@ -204,7 +204,7 @@ RA_DIRECTIONS = {2, 3}  # E, W
 PULSEGUIDE_ALERT_MSG = "PulseGuide command to mount has failed - guiding is likely to be ineffective."
 # what ends a calibration whose pulses keep failing (#349), and the debug log line of each one sent again before that
 CAL_PULSES_FAILED = "Calibration failed: the mount's guide pulses keep failing"
-CAL_PULSE_RESENT_LINE = r"Calibration pulse dir=\d dur=\d+ failed \((\d+) in a row\), sending it again"
+CAL_PULSE_RESENT_LINE = r"Calibration pulse dir=\d dur=\d+ refused \((\d+) in a row\), sending it again"
 
 GUIDE_FAILURES = e2e.GUIDE_FAILURES
 # the abort list of a scenario whose camera is to be disconnected and reconnected while guiding
@@ -1516,7 +1516,8 @@ def scenario_mount_read_errors_calibration(lane, args):
 
 
 def scenario_pulseguide_errors_calibration(lane, args):
-    """#349: a pulse that fails while calibrating is sent again; pulses that keep failing end the calibration."""
+    """#349: a pulse the mount refuses while calibrating is sent again; refusals that go on end the calibration. A mount
+    that made its pulses but reports each one done too late calibrates with none sent again."""
     cli, fake = lane.cli, lane.fake
 
     def fail_pulses(count):
@@ -1536,7 +1537,7 @@ def scenario_pulseguide_errors_calibration(lane, args):
         fail_pulses(0)
     legs = e2e.check_full_calibration(evs)
     resent = re.findall(CAL_PULSE_RESENT_LINE, lane.debug.text())
-    expect(resent == ["1", "2"], f"failed calibration pulses sent again: {resent}, expected the 1st and 2nd in a row")
+    expect(resent == ["1", "2"], f"refused calibration pulses sent again: {resent}, expected the 1st and 2nd in a row")
     # at most one PulseGuide Alert: none when the scenario before raised one within the minute (#188). The lane's long
     # step also gets the calibration the too-few-steps advisory
     expect(len(alerts(evs, PULSEGUIDE_ALERT)) <= 1, f"Alerts {[e.get('Msg') for e in alerts(evs)]}, expected at most "
@@ -1559,10 +1560,25 @@ def scenario_pulseguide_errors_calibration(lane, args):
     expect(failed_moves == MAX_FAILED_GUIDE_MOVES,
            f"the calibration ended after {failed_moves} failed pulses, expected {MAX_FAILED_GUIDE_MOVES}")
 
+    # every calibration pulse a failed move, over 2 s late (pulse_wait.h); guiding starts with the mount in time again
     stop()
-    lane.calibrate(args.calibration_timeout)
-    return (f"2 failed pulses sent again, calibration completed ({legs}); failing on, CalibrationFailed after "
-            f"{failed_moves}; calibrated again, guiding")
+    e2e.loop_and_find_star(cli)
+    mark = cli.mark()
+    lane.debug.mark()
+    fake.request("PUT", "/fake/pulse_tail", {"ms": 2500})
+    try:
+        expect(cli.call("guide", {"settle": e2e.SETTLE, "recalibrate": True}) == 0, "guide did not return 0")
+        cli.wait_events(mark, "CalibrationComplete", timeout=args.calibration_timeout, abort_on=("CalibrationFailed",))
+    finally:
+        fake.request("PUT", "/fake/pulse_tail", {"ms": 0})
+    late = len(re.findall(FAILED_MOVE_LINE, lane.debug.text()))
+    expect(late > MAX_FAILED_GUIDE_MOVES, f"{late} late pulses, expected more than {MAX_FAILED_GUIDE_MOVES}")
+    resent = re.findall(CAL_PULSE_RESENT_LINE, lane.debug.text())
+    expect(not resent, f"late calibration pulses sent again: {resent}")
+    done = cli.wait_events(mark, "SettleDone", timeout=e2e.SETTLE["timeout"] + 30, abort_on=e2e.GUIDE_FAILURES)[0]
+    expect(done.get("Status") == 0, f"SettleDone {strip(done)}, expected Status 0")
+    return (f"2 refused pulses sent again, calibration completed ({legs}); refusing on, CalibrationFailed after "
+            f"{failed_moves}; calibrated with all {late} pulses late, none sent again, guiding")
 
 
 def scenario_mount_connected_before_home(lane):

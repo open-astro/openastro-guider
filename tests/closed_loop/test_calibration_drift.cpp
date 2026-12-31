@@ -311,7 +311,7 @@ TEST(CalibrationDrift, AnEastLegThatDoesNotMoveKeepsTheWestResult)
     EXPECT_TRUE(o.HasDebug("Calibration alert:"));
 }
 
-TEST(FailedCalibrationPulse, IsSentAgainAtEveryPlaceInTheRun)
+TEST(RefusedCalibrationPulse, IsSentAgainAtEveryPlaceInTheRun)
 {
     SimMountConfig c = DriftingMount(6., 75.);
     c.decBacklashMs = 800.;
@@ -326,7 +326,7 @@ TEST(FailedCalibrationPulse, IsSentAgainAtEveryPlaceInTheRun)
                                                    [=](int frame, Settings&, SimMount& sim, ExtractedRun&)
                                                    {
                                                        if (frame == at)
-                                                           sim.FailPulses(failures);
+                                                           sim.RefusePulses(failures);
                                                    });
             ExpectAccurate(o, c);
             const std::vector<Event> moves = o.Of(Event::Move);
@@ -342,7 +342,7 @@ TEST(FailedCalibrationPulse, IsSentAgainAtEveryPlaceInTheRun)
         }
 }
 
-TEST(FailedCalibrationPulse, PulsesThatKeepFailingEndTheCalibration)
+TEST(RefusedCalibrationPulse, RefusalsThatGoOnEndTheCalibration)
 {
     for (int from : { 0, 5, 14, 20, 30 }) // from each leg on
     {
@@ -353,17 +353,17 @@ TEST(FailedCalibrationPulse, PulsesThatKeepFailingEndTheCalibration)
                                                     [=](int frame, Settings&, SimMount& m, ExtractedRun&)
                                                     {
                                                         if (frame == from)
-                                                            m.FailPulses(100000);
+                                                            m.RefusePulses(100000);
                                                     });
         EXPECT_EQ(o.outcome, Outcome::Failed);
         EXPECT_EQ(o.fail, Fail::PulsesFailed);
-        EXPECT_EQ(sim.FailedPulses(), calibration_run::MAX_FAILED_PULSES);
+        EXPECT_EQ(sim.FailedPulses(), calibration_run::MAX_REFUSED_PULSES);
         EXPECT_EQ(o.Count(Event::Alert), 1);
         EXPECT_EQ(o.Count(Event::NotifyFailed), 1);
     }
 }
 
-TEST(FailedCalibrationPulse, AGoodPulseStartsTheCountAgain)
+TEST(RefusedCalibrationPulse, AGoodPulseStartsTheCountAgain)
 {
     // all but one of the failures it takes, before every third good pulse
     SimMountConfig c = DriftingMount(0.);
@@ -371,7 +371,53 @@ TEST(FailedCalibrationPulse, AGoodPulseStartsTheCountAgain)
                                            [](int frame, Settings&, SimMount& sim, ExtractedRun&)
                                            {
                                                if (frame % 12 == 0)
-                                                   sim.FailPulses(calibration_run::MAX_FAILED_PULSES - 1);
+                                                   sim.RefusePulses(calibration_run::MAX_REFUSED_PULSES - 1);
                                            });
     ExpectAccurate(o, c);
+}
+
+namespace
+{
+// The calls whose reply never came, though the mount had the request
+AlpacaErrors::CallError LostReply(long curlCode)
+{
+    AlpacaErrors::CallError e;
+    e.kind = AlpacaErrors::CallError::Kind::Transport;
+    e.curlCode = curlCode;
+    return e;
+}
+} // namespace
+
+TEST(CalibrationPulseWithALostReply, IsNotSentAgain)
+{
+    // the mount moved: a second pulse would move it twice for one step
+    SimMountConfig c = DriftingMount(6., 75.);
+    c.decBacklashMs = 800.;
+    const CalOutcome good = Calibrate<ExtractedRun>(c);
+    const int pulses = good.Count(Event::Move);
+    for (long curlCode : { AlpacaErrors::kCurlOperationTimedOut, AlpacaErrors::kCurlGotNothing })
+        for (int at = 0; at < pulses; at++)
+        {
+            SCOPED_TRACE("curl " + std::to_string(curlCode) + ", pulse " + std::to_string(at));
+            CalOutcome o = Calibrate<ExtractedRun>(c, Settings(),
+                                                   [=](int frame, Settings&, SimMount& sim, ExtractedRun&)
+                                                   {
+                                                       if (frame == at)
+                                                           sim.FailPulses(1, LostReply(curlCode), true);
+                                                   });
+            ExpectAccurate(o, c);
+            EXPECT_EQ(o.Count(Event::Move), pulses);
+            EXPECT_EQ(CountDebug(o, "sending it again"), 0);
+        }
+}
+
+TEST(CalibrationPulseWithALostReply, OnEveryPulseStillCalibrates)
+{
+    SimMountConfig c = DriftingMount(0.);
+    SimMount sim(c);
+    sim.FailPulses(100000, LostReply(AlpacaErrors::kCurlOperationTimedOut), true);
+    CalOutcome o = RunCalibration<ExtractedRun>(sim, Settings(), 2000);
+    ExpectAccurate(o, c);
+    EXPECT_GT(sim.FailedPulses(), calibration_run::MAX_REFUSED_PULSES);
+    EXPECT_EQ(CountDebug(o, "sending it again"), 0);
 }

@@ -3,10 +3,11 @@
  *  PHD Guiding
  *
  *  The mount calibration state machine, moved out of
- *  Scope::UpdateCalibrationState (#142). The statements are the old ones in
- *  the old order, with the Scope members renamed into this class, the
- *  m_calibration fields into Measured, and each wx/app call turned into an
- *  Effect, a Probe call or a Fail.
+ *  Scope::UpdateCalibrationState (#142): each wx/app call became an Effect, a
+ *  Probe call or a Fail. Since #349 it also takes star drift out of the
+ *  result, measures a leg again that lost too many frames and sends a refused
+ *  pulse again; with none of those it makes the old code's calls in the old
+ *  order (test_calibration_run_parity.cpp has the exceptions).
  *
  *  This source code is distributed under the following "BSD" license
  *  Redistribution and use in source and binary forms, with or without
@@ -280,11 +281,10 @@ void CalibrationRun::Begin(const Pt& initialLocation, std::optional<double> decl
     m_eastAlertShown = false;
     m_completeReported = false;
     m_sentPulse.reset();
-    m_failedPulses = 0;
+    m_refusedPulses = 0;
     m_lastFrameNumber.reset();
     m_lostFrames = 0;
     m_legRepeated = false;
-    m_returningToRepeat = false;
     m_raSamples.clear();
     m_raPulseMs = 0.;
     m_driftX = m_driftY = 0.;
@@ -309,15 +309,29 @@ void CalibrationRun::SendPulse(Sink& sink, Dir dir, int ms)
 
 // #349. The step counts and m_raPulseMs already have the pulse, so sending it again makes them true. The frame
 // is no step: it is not logged or measured, and the time it took is in the next frame's.
-FrameResult CalibrationRun::ResendFailedPulse(Sink& sink)
+FrameResult CalibrationRun::ResendRefusedPulse(Sink& sink)
 {
-    if (++m_failedPulses >= MAX_FAILED_PULSES)
+    if (++m_refusedPulses >= MAX_REFUSED_PULSES)
         return Failed(Fail::PulsesFailed);
 
-    Debug(sink, "Calibration pulse dir=%d dur=%d failed (%d in a row), sending it again\n", static_cast<int>(m_sentPulse->dir),
-          m_sentPulse->ms, m_failedPulses);
+    Debug(sink, "Calibration pulse dir=%d dur=%d refused (%d in a row), sending it again\n", static_cast<int>(m_sentPulse->dir),
+          m_sentPulse->ms, m_refusedPulses);
     Move(sink, m_sentPulse->dir, m_sentPulse->ms);
     return FrameResult();
+}
+
+// The next pulse of a leg that brings the star back; false when they are all sent
+bool CalibrationRun::SendPulseBack(Sink& sink, Dir dir, const StepRecord& info, Message message)
+{
+    if (m_recenterRemaining <= 0)
+        return false;
+
+    const int duration = std::min(m_recenterDuration, m_recenterRemaining);
+    Status(sink, info, message, m_calibrationSteps);
+    m_recenterRemaining -= duration;
+    --m_calibrationSteps;
+    SendPulse(sink, dir, duration);
+    return true;
 }
 
 void CalibrationRun::CountLostFrames(unsigned int frameNumber)
@@ -332,7 +346,6 @@ void CalibrationRun::CountLostFrames(unsigned int frameNumber)
 void CalibrationRun::StartReturnToRepeat(Sink& sink, State returnLeg, int stepMs)
 {
     Debug(sink, "%d frames lost, going back to measure the leg again\n", m_lostFrames);
-    m_returningToRepeat = true;
     m_recenterRemaining = m_calibrationSteps * stepMs;
     m_recenterDuration = stepMs;
     m_state = returnLeg;
@@ -340,7 +353,6 @@ void CalibrationRun::StartReturnToRepeat(Sink& sink, State returnLeg, int stepMs
 
 void CalibrationRun::StartWestAgain()
 {
-    m_returningToRepeat = false;
     m_legRepeated = true;
     m_lostFrames = 0;
     m_calibrationSteps = 0;
@@ -352,7 +364,6 @@ void CalibrationRun::StartWestAgain()
 
 void CalibrationRun::StartNorthAgain(const Frame& frame, const Settings& s, Probe& probe, Sink& sink)
 {
-    m_returningToRepeat = false;
     m_legRepeated = true;
     m_measured.decSteps.clear();
     StartBacklashClearing(frame, s, probe, sink); // the South pulses reversed the axis
@@ -444,10 +455,10 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
     const Pt& currentLocation = frame.star;
 
     CountLostFrames(frame.number);
-    if (frame.pulseFailed && m_sentPulse)
-        return ResendFailedPulse(sink);
+    if (frame.pulseRefused && m_sentPulse)
+        return ResendRefusedPulse(sink);
     m_sentPulse.reset();
-    m_failedPulses = 0;
+    m_refusedPulses = 0;
 
     if (!m_calibrationStartingLocation.valid)
     {
@@ -497,7 +508,7 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
 
         if (LegLostTooManyFrames())
         {
-            StartReturnToRepeat(sink, State::GoEast, raStepMs);
+            StartReturnToRepeat(sink, State::ReturnEast, raStepMs);
             return result;
         }
 
@@ -570,23 +581,10 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
         LogStep(sink, info);
         m_measured.raSteps.emplace_back(dX, dY);
 
-        if (m_recenterRemaining > 0)
-        {
-            int duration = m_recenterDuration;
-            if (duration > m_recenterRemaining)
-                duration = m_recenterRemaining;
-
-            Status(sink, info, Message::EastStep, m_calibrationSteps);
-
-            m_recenterRemaining -= duration;
-            --m_calibrationSteps;
-            m_lastLocation = currentLocation;
-
-            SendPulse(sink, Dir::East, duration);
+        if (SendPulseBack(sink, Dir::East, info, Message::EastStep))
             return result;
-        }
 
-        if (m_returningToRepeat || LegLostTooManyFrames())
+        if (LegLostTooManyFrames())
         {
             StartWestAgain();
             return result;
@@ -749,7 +747,7 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
 
         if (LegLostTooManyFrames())
         {
-            StartReturnToRepeat(sink, State::GoSouth, s.stepMs);
+            StartReturnToRepeat(sink, State::ReturnSouth, s.stepMs);
             return result;
         }
 
@@ -818,26 +816,8 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
         LogStep(sink, info);
         m_measured.decSteps.emplace_back(dX, dY);
 
-        if (m_recenterRemaining > 0)
-        {
-            int duration = m_recenterDuration;
-            if (duration > m_recenterRemaining)
-                duration = m_recenterRemaining;
-
-            Status(sink, info, Message::SouthStep, m_calibrationSteps);
-
-            m_recenterRemaining -= duration;
-            --m_calibrationSteps;
-
-            SendPulse(sink, Dir::South, duration);
+        if (SendPulseBack(sink, Dir::South, info, Message::SouthStep))
             return result;
-        }
-
-        if (m_returningToRepeat)
-        {
-            StartNorthAgain(frame, s, probe, sink);
-            return result;
-        }
 
         // Check for obvious guide cable problem and no useful south moves
         southDistMoved = Distance(m_southStartingLocation, currentLocation);
@@ -946,6 +926,24 @@ FrameResult CalibrationRun::OnFrame(const Frame& frame, const Settings& s, Probe
         result.firstComplete = !m_completeReported;
         m_completeReported = true;
         return result;
+
+    case State::ReturnEast:
+    {
+        StepRecord info { Leg::East, m_calibrationSteps, dX, dY, currentLocation, dist };
+        LogStep(sink, info);
+        if (!SendPulseBack(sink, Dir::East, info, Message::EastStep))
+            StartWestAgain();
+        return result;
+    }
+
+    case State::ReturnSouth:
+    {
+        StepRecord info { Leg::South, m_calibrationSteps, dX, dY, currentLocation, dist };
+        LogStep(sink, info);
+        if (!SendPulseBack(sink, Dir::South, info, Message::SouthStep))
+            StartNorthAgain(frame, s, probe, sink);
+        return result;
+    }
     }
 
     return result;

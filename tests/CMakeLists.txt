@@ -867,7 +867,7 @@ add_test(NAME test_frame_reject COMMAND test_frame_reject)
 # the two effect by effect over a scenario matrix and 5000 seeded scenarios.
 # test_high_dec_calibration.cpp: the RA step sized for the Dec (#141).
 # test_calibration_fit.cpp and test_calibration_drift.cpp: star drift, lost
-# frames, failed pulses and RA backlash (#349).
+# frames, refused pulses, lost replies and RA backlash (#349).
 ############################################################################
 add_executable(test_closed_loop_calibration
   ${PHD_TESTS_DIR}/closed_loop/test_closed_loop_calibration.cpp
@@ -879,9 +879,11 @@ add_executable(test_closed_loop_calibration
   ${PHD_TESTS_DIR}/closed_loop/extracted_run.cpp
   ${PHD_TESTS_DIR}/closed_loop/legacy/legacy_twin.cpp
   ${PHD_TESTS_DIR}/closed_loop/legacy/scope_calibration_legacy.cpp
+  ${phd_src_dir}/alpaca_errors.cpp
   ${phd_src_dir}/calibration_fit.cpp
   ${phd_src_dir}/calibration_run.cpp
   ${phd_src_dir}/calibration_transform.cpp
+  ${phd_src_dir}/json_parser.cpp
 )
 target_link_libraries(test_closed_loop_calibration PRIVATE phd_test_common)
 set_property(TARGET test_closed_loop_calibration PROPERTY FOLDER "Unit tests")

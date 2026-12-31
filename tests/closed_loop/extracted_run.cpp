@@ -250,7 +250,7 @@ FrameReport ExtractedRun::OnFrame(const Pt& star, const Settings& settings)
     frame.star = cr::Pt { star.x, star.y, star.valid };
     frame.timeMs = m_clockRuns ? (int64_t) m_sim.TimeMs() : 0;
     frame.number = m_sim.FrameNumber();
-    frame.pulseFailed = m_sim.LastPulseFailed();
+    frame.pulseRefused = AlpacaErrors::RequestRefused(m_sim.LastPulseError());
     cr::FrameResult r = m_run.OnFrame(frame, ToRunSettings(settings), probe, sink);
 
     FrameReport report;

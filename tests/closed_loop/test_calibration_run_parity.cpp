@@ -990,7 +990,7 @@ cr::Frame NextFrame(SimMount& sim)
     f.star = ToRun(sim.Observe());
     f.timeMs = (int64_t) sim.TimeMs();
     f.number = sim.FrameNumber();
-    f.pulseFailed = sim.LastPulseFailed();
+    f.pulseRefused = AlpacaErrors::RequestRefused(sim.LastPulseError());
     return f;
 }
 

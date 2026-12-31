@@ -92,15 +92,33 @@ void SimMount::NextFrame()
     PassTime(frames * m_cfg.exposureMs);
 }
 
+void SimMount::FailPulses(int count, const AlpacaErrors::CallError& error, bool moved)
+{
+    m_failPulses = count;
+    m_failPulsesError = error;
+    m_failPulsesMoved = moved;
+}
+
+void SimMount::RefusePulses(int count)
+{
+    AlpacaErrors::CallError error;
+    error.kind = AlpacaErrors::CallError::Kind::Alpaca;
+    error.httpStatus = 200;
+    error.alpacaError = 1280;
+    FailPulses(count, error, false);
+}
+
 void SimMount::Pulse(Dir dir, int ms)
 {
     PassTime(ms);
-    m_lastPulseFailed = m_failPulses > 0;
-    if (m_lastPulseFailed)
+    m_lastPulseError = AlpacaErrors::CallError();
+    if (m_failPulses > 0)
     {
         --m_failPulses;
         ++m_failedPulses;
-        return;
+        m_lastPulseError = m_failPulsesError;
+        if (!m_failPulsesMoved)
+            return;
     }
 
     m_pulses.emplace_back(dir, ms);

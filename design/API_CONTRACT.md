@@ -1508,9 +1508,12 @@ ARA: no code change, unless it matches the `Alert` text.
 No new method, event or field. The RA angle and rate now come from a fit over the West and East legs that takes the
 star's drift out, and the Dec ones from the North leg less that drift.
 
-- A pulse the mount refuses is sent again, with no `Calibrating` event for it. The 10th failure in a row ends the
-  calibration: `CalibrationFailed` with `Reason` "Calibration failed: the mount's guide pulses keep failing" and an
-  `Alert` with the same text. The PulseGuide `Alert` at the first failure comes as before.
+- A pulse the mount refuses (it answers with an error, or the request cannot reach it) is sent again, with no
+  `Calibrating` event for it. The 10th refusal in a row ends the calibration: `CalibrationFailed` with `Reason`
+  "Calibration failed: the mount's guide pulses keep failing" and an `Alert` with the same text. The PulseGuide `Alert`
+  at the first failure comes as before.
+- A pulse that may have run is counted as sent, as before, and not sent again: `IsPulseGuiding` still true over 2 s past
+  its end, or its reply timed out or was lost. It raises the PulseGuide `Alert` too, and the calibration goes on.
 - When more than 10 frames are lost over the West and East legs, or over the North leg, the star goes back and that leg
   is measured again, once at most. `Calibrating` then has `East` (or `South`) steps back and `West` (or `Backlash` and
   `North`) steps from 0 again, and the calibration takes up to that much longer.
