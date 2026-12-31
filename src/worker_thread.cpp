@@ -115,7 +115,9 @@ unsigned int WorkerThread::MilliSleep(int ms, unsigned int checkInterrupts)
         return WorkerThread::InterruptRequested() & checkInterrupts;
     }
 
-    wxStopWatch swatch;
+    // not the wall clock, which wxStopWatch reads: a step back made this wait longer by its size (#369)
+    monotonic_timers::RunTimer swatch;
+    swatch.Start();
 
     long elapsed = 0;
     do
@@ -124,7 +126,7 @@ unsigned int WorkerThread::MilliSleep(int ms, unsigned int checkInterrupts)
         unsigned int val = WorkerThread::InterruptRequested() & checkInterrupts;
         if (val)
             return val;
-        elapsed = swatch.Time();
+        elapsed = (long) swatch.ElapsedMs();
     } while (elapsed < ms);
 
     return 0;

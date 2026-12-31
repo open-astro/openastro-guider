@@ -202,14 +202,15 @@ void AlpacaDiscovery::DiscoverServers(wxArrayString& serverList, int numQueries,
         }
 
         // Wait for responses
-        wxLongLong startTime = wxGetLocalTimeMillis();
-        wxLongLong timeoutMs = timeoutSeconds * 1000;
+        monotonic_timers::RunTimer waited; // the steady clock (#369)
+        waited.Start();
+        int64_t const timeoutMs = timeoutSeconds * 1000;
 
         Debug.Write(wxString::Format("AlpacaDiscovery: Waiting %d seconds for responses...\n", timeoutSeconds));
 
         // Continue receiving until timeout, processing all queued responses
         bool receivedAny = false;
-        while (wxGetLocalTimeMillis() - startTime < timeoutMs)
+        while (waited.ElapsedMs() < timeoutMs)
         {
             char buffer[1024];
             struct sockaddr_in fromAddr;

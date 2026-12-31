@@ -804,6 +804,29 @@ set_property(TARGET test_monotonic_timers PROPERTY FOLDER "Unit tests")
 add_test(NAME test_monotonic_timers COMMAND test_monotonic_timers)
 
 ############################################################################
+# no_wall_clock_timers  --  no wait or duration in src is timed with
+# wxStopWatch, wxGetLocalTimeMillis or wxTimer: they follow the wall clock, and
+# a step of it froze guiding, dropped the camera or stopped the connect retry
+# (#369). monotonic_timers.h has RunTimer, steady_timer.h has SteadyTimer.
+# Lines that are a comment may name them. A missing source folder fails.
+############################################################################
+add_test(NAME no_wall_clock_timers COMMAND sh -c
+  "cd '${phd_src_dir}' && test -f worker_thread.cpp && ! grep -rnE '(^|[^[:alnum:]_])(wxStopWatch|wxGetLocalTimeMillis|wxTimer)([^[:alnum:]_]|$)' --include=*.cpp --include=*.h . | grep -vE '^[^:]*:[0-9]+: *(//|[*]|/[*])'")
+
+############################################################################
+# test_steady_timer  --  steady_timer.cpp: the timer behind the connect
+# retry's tick, the shutdown signal's poll and the ConfigurationChange
+# debounce (#369), with a queue in place of the main loop. std-only.
+############################################################################
+add_executable(test_steady_timer
+  ${PHD_TESTS_DIR}/guiding/test_steady_timer.cpp
+  ${phd_src_dir}/steady_timer.cpp
+)
+target_link_libraries(test_steady_timer PRIVATE phd_test_common)
+set_property(TARGET test_steady_timer PROPERTY FOLDER "Unit tests")
+add_test(NAME test_steady_timer COMMAND test_steady_timer)
+
+############################################################################
 # test_shift_point  --  ShiftPoint in point.h, the lock position that follows
 # a comet: the rate times the time since it was set, not moved by a step of
 # the wall clock (#358).

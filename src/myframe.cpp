@@ -108,6 +108,7 @@ MyFrame::MyFrame() : wxEvtHandler(), pGuideHistory(nullptr)
     // MyFrame members through pFrame, which were member calls on a null pointer.
     pFrame = this;
 
+    m_guidingElapsed.Start();
     m_frameCounter = 0;
     m_pPrimaryWorkerThread = nullptr;
     StartWorkerThread(m_pPrimaryWorkerThread);
@@ -773,8 +774,9 @@ bool MyFrame::StopWorkerThread(WorkerThread *& pWorkerThread)
         {
             TIMEOUT_MS = 1000
         };
-        wxStopWatch swatch;
-        while (pWorkerThread->IsAlive() && swatch.Time() < TIMEOUT_MS)
+        monotonic_timers::RunTimer swatch;
+        swatch.Start();
+        while (pWorkerThread->IsAlive() && swatch.ElapsedMs() < TIMEOUT_MS)
             wxGetApp().Yield();
 
         if (pWorkerThread->IsAlive())
@@ -782,8 +784,9 @@ bool MyFrame::StopWorkerThread(WorkerThread *& pWorkerThread)
             while (pWorkerThread->IsAlive() && !pWorkerThread->IsKillable())
             {
                 Debug.Write(wxString::Format("Worker thread 0x%p is not killable, waiting...\n", pWorkerThread));
-                wxStopWatch swatch2;
-                while (pWorkerThread->IsAlive() && !pWorkerThread->IsKillable() && swatch2.Time() < TIMEOUT_MS)
+                monotonic_timers::RunTimer swatch2;
+                swatch2.Start();
+                while (pWorkerThread->IsAlive() && !pWorkerThread->IsKillable() && swatch2.ElapsedMs() < TIMEOUT_MS)
                     wxGetApp().Yield();
             }
             if (pWorkerThread->IsAlive())

@@ -49,7 +49,7 @@ private:
     wxSocketServer *m_httpServerSocket;
     CliSockSet m_eventServerClients;
     CliSockSet m_httpServerClients;
-    wxTimer *m_configEventDebouncer;
+    SteadyTimer *m_configEventDebouncer;
     unsigned int m_httpPort;
 
 public:

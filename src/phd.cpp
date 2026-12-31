@@ -195,24 +195,25 @@ extern "C" void HandleTermSignal(int sig)
 // JSON-RPC `shutdown` command: camera/mount disconnect, guide-log summary,
 // config flush) on the main thread. Without this, `systemctl stop` (SIGTERM)
 // kills the daemon with the default disposition and none of that runs.
-class SignalWatchTimer : public wxTimer
+void CheckShutdownSignal()
 {
-public:
-    void Notify() override
+    if (s_shutdownSignal)
     {
-        if (s_shutdownSignal)
-        {
-            int sig = s_shutdownSignal;
-            s_shutdownSignal = 0;
-            Stop();
-            Debug.Write(wxString::Format("received signal %d, shutting down gracefully\n", sig));
-            wxGetApp().TerminateApp();
-        }
+        int sig = s_shutdownSignal;
+        s_shutdownSignal = 0;
+        Debug.Write(wxString::Format("received signal %d, shutting down gracefully\n", sig));
+        wxGetApp().TerminateApp();
     }
-};
+}
 
-SignalWatchTimer *s_signalWatchTimer = nullptr;
+// Not a wxTimer, which stands still when the wall clock is set back (#369). Stopped before the main loop ends
+SteadyTimer s_signalWatchTimer(CheckShutdownSignal, PhdApp::PostToMainThread);
 } // namespace
+
+void PhdApp::PostToMainThread(const std::function<void()>& call)
+{
+    wxGetApp().CallAfter(call);
+}
 
 static void IdleClosing(wxIdleEvent& evt)
 {
@@ -235,7 +236,10 @@ static void IdleClosing(wxIdleEvent& evt)
     // #115 S6.8: a second request (a signal, or a shutdown RPC queued before the servers stopped) that got here after
     // the frame was deleted, or after it shut down, has nothing left to do
     if (!pFrame || pFrame->IsShutDown())
+    {
+        s_signalWatchTimer.Stop();
         return;
+    }
 
     // #115 S6.8/S6.9: the exit sequence, then the frame's deletion and the exit from the main loop. MyFrame is a plain
     // wxEvtHandler: it has no native window, so there is no Destroy() and no window events to wait for, and no last
@@ -246,6 +250,7 @@ static void IdleClosing(wxIdleEvent& evt)
     pFrame->DeletePendingEvents();
     delete pFrame;
     pFrame = nullptr;
+    s_signalWatchTimer.Stop(); // its thread wakes up the main loop, which is deleted when it ends
     wxGetApp().ExitMainLoop();
 }
 
@@ -255,7 +260,7 @@ void PhdApp::TerminateApp()
     // As a workaround pump some timer event messages to keep the event loop from stalling
     // and ensure that IdleClosing runs.
 
-    (new wxTimer(&wxGetApp()))->Start(20); // this object leaks but we don't care
+    s_signalWatchTimer.Start(20);
 
     wxGetApp().Bind(wxEVT_IDLE, &IdleClosing);
     wxGetApp().WakeUpIdle();
@@ -522,8 +527,8 @@ bool PhdApp::OnInit()
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
-    s_signalWatchTimer = new SignalWatchTimer();
-    s_signalWatchTimer->Start(100);
+    if (!s_signalWatchTimer.Start(100))
+        Debug.Write("cannot start the thread that watches for a shutdown signal\n");
 
     if (m_headlessAutoConnect)
     {
@@ -540,6 +545,8 @@ bool PhdApp::OnInit()
 
 int PhdApp::OnExit()
 {
+    s_signalWatchTimer.Stop();
+
     assert(!pMount);
     assert(!pSecondaryMount);
     assert(!pCamera);

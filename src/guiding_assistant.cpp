@@ -82,7 +82,7 @@ struct GADetails
 static const int GA_MAX_HISTORY = 3;
 
 // A guide step as an unguided GA sample, in mount-axis coordinates. sampleSecs is the run's monotonic time: not
-// info.time, a wxStopWatch, which reads the wall clock and jumps with a step of it (#344)
+// info.time, which starts over with the guiding (and read the wall clock until #369) (#344)
 static ga_math::Sample MakeGASample(const GuideStepInfo& info, double sampleSecs)
 {
     double ra = info.mountOffset.X;
