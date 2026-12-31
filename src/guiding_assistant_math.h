@@ -111,10 +111,10 @@ private:
     double m_sumMass;
 };
 
-// Polar alignment error (arc-min) from the Dec drift rate (Barrett,
-// http://celestialwonders.com/articles/polaralignment/PolarAlignmentAccuracy.pdf).
-// With an unknown declination, dec 0 is assumed and the result is a lower bound. Non-finite results are 0.
-double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale, bool decKnown, double decRadians);
+// Polar alignment error (arc-min) from the Dec drift rate. The drift does not depend on the declination (#345; Barrett's
+// formula, used before, divided by cos(dec)). It is a lower bound: one run sees the part of the error that shows at the
+// hour angle it was made at. Non-finite results are 0.
+double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale);
 
 struct MinMoveInputs
 {

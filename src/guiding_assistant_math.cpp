@@ -180,10 +180,12 @@ double Accumulator::AvgMass() const
     return n ? m_sumMass / n : 0.0;
 }
 
-double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale, bool decKnown, double decRadians)
+double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale)
 {
-    double cosdec = decKnown ? cos(decRadians) : 1.0; // assume declination 0
-    return FiniteOrZero(3.8197 * fabs(decDriftPxPerMin) * pxScale / cosdec);
+    // A pole off by 1 arc-min moves a star in Dec by up to 60 arc-sec * 2 pi per sidereal day (1436.07 min), at every
+    // declination: 0.26252 arc-sec/min, the inverse of this
+    const double ARCMIN_PER_ARCSEC_PER_MIN = 3.8093;
+    return FiniteOrZero(ARCMIN_PER_ARCSEC_PER_MIN * fabs(decDriftPxPerMin) * pxScale);
 }
 
 // The scatter of the samples in one window about their linear fit, or about their mean when there is no fit (all at one
