@@ -1512,6 +1512,8 @@ is true. It still only reads.
   aperture meanwhile, so `pixel_scale_arcsec` and `guide_train` are `null` too. Up to 30 s can pass before a device
   that is connected again shows its new values.
 - The guide log writes an exposure that starts while the filter wheel is not connected with `Filter = unknown`.
+- When the imaging camera is not connected any more, the guide log ends its exposure with `Duration = unknown`. After it
+  is connected again, a start can be logged up to 30 s late, and an exposure that ends within that time is missed.
 
 ARA: no code change needed.
 

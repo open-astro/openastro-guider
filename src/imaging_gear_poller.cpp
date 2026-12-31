@@ -530,6 +530,10 @@ std::chrono::milliseconds Poller::PollOnce()
                 m_work.camera = lastCamera;
             m_work.camera->coolerOn.reset();
             m_work.camera->sensorTemp.reset();
+            // It can be exposing again by the time it is read again, and that is another exposure
+            if (m_exposing)
+                lines.push_back("INFO: IMAGING EXPOSURE end, Duration = unknown");
+            m_exposing = false;
         }
         if (state)
         {

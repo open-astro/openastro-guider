@@ -68,7 +68,9 @@ INFO: CONDITIONS Seeing = 2.4 arc-sec, Wind speed = 5.1 m/s, Wind gust = 8.0 m/s
   nowhere, so `start` always has `Duration = unknown`; `end` has `LastExposureDuration`.
   `, Filter = ...` is present only when there is a filter wheel; it is `unknown` while the wheel is not connected.
   Exposures shorter than the
-  poll interval (2 s) can be missed.
+  poll interval (2 s) can be missed. An exposure whose camera is not connected any more ends there, with
+  `Duration = unknown`. When the camera is connected again, up to 30 s can pass before it is read: a start is logged
+  that much late, and an exposure that ends within that time is missed (#341).
 - `CONDITIONS` once a minute, only when there is an ObservingConditions device.
 - Lines queued between sections are dropped when the next header is written.
 

@@ -859,6 +859,33 @@ TEST(ImagingGearPoller, ADeviceThatIsBackSoonIsReadWithoutWaitingForAFullPoll)
     EXPECT_EQ(lines[1], "INFO: IMAGING EXPOSURE start, Duration = unknown, Filter = Ha");
 }
 
+TEST(ImagingGearPoller, AnExposureEndsWhenItsCameraIsGone)
+{
+    // the camera drops during an exposure and is exposing again when it is next read: two exposures, not one
+    for (std::chrono::milliseconds full : { std::chrono::milliseconds(1h), 0ms }) // read again by a fast poll, by a full one
+    {
+        FakeServer s;
+        Rig(s);
+        Poller::Timing t = Instant();
+        t.full = full;
+        t.away = 0ms;
+        GearPoller g(s, t);
+        s.ints["camera/1/camerastate"] = 2;
+        g.p.PollOnce();
+        EXPECT_EQ(g.p.TakeInfoLines(),
+                  (std::vector<std::string> { "INFO: IMAGING EXPOSURE start, Duration = unknown, Filter = Ha" }));
+        Connect(s, "camera/1", false);
+        for (int i = 0; i < 3; i++)
+            g.p.PollOnce();
+        EXPECT_EQ(g.p.TakeInfoLines(), (std::vector<std::string> { "INFO: IMAGING EXPOSURE end, Duration = unknown" }));
+        Connect(s, "camera/1", true);
+        for (int i = 0; i < 3; i++)
+            g.p.PollOnce();
+        EXPECT_EQ(g.p.TakeInfoLines(),
+                  (std::vector<std::string> { "INFO: IMAGING EXPOSURE start, Duration = unknown, Filter = Ha" }));
+    }
+}
+
 TEST(ImagingGearPoller, ADeviceThatIsAwayIsAskedLessAndLessOften)
 {
     FakeServer s;
