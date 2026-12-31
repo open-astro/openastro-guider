@@ -15,6 +15,7 @@
 #include "star_find_core.h"
 #include "synthetic_star.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -268,6 +269,104 @@ TEST(StarFindSynthetic, KnownSaturationAduIsComparedWithoutThePedestal)
         Output o = FindStar(View(px, W, H, 16, 200), 100, 81, 15, Mode::Centroid, 0.0, 99.0, 4095);
         EXPECT_TRUE(o.found) << clip;
         EXPECT_RESULT(o, clip == 4295u ? Result::Saturated : Result::Ok);
+    }
+}
+
+// The frame as Subtract() leaves it with a noisy dark of level ADU whose median is above the light's by pedestal
+std::vector<unsigned short> LessDark(const std::vector<unsigned short>& light, double level, double noise, int pedestal)
+{
+    synth::Frame dark(W, H, level);
+    synth::AddNoise(dark, noise, 77);
+    std::vector<unsigned short> const d = synth::Quantize(dark);
+    std::vector<unsigned short> out(light.size());
+    for (size_t i = 0; i < out.size(); ++i)
+        out[i] = (unsigned short) std::clamp((int) light[i] + pedestal - (int) d[i], 0, 65535);
+    return out;
+}
+
+TEST(StarFindSynthetic, SaturationIsJudgedBeforeTheDarkWasSubtracted)
+{
+    // #355: 163 finds of a real night had a full pixel, and with darks none was flagged
+    for (int pedestal : { 0, 300 })
+        for (unsigned short maxADU : { 0, 65535 })
+            for (double peak : { 200000.0, 50000.0 })
+            {
+                std::vector<unsigned short> const light = StarFrame(100.3, 80.6, 1.5, peak, 10, 1);
+                std::vector<unsigned short> const px = LessDark(light, 700, 40, pedestal);
+                StarImage im = View(px, W, H, 16, (unsigned short) pedestal);
+                Output o = FindStar(im, 100, 81, 15, Mode::Centroid, 0.0, 99.0, maxADU);
+                EXPECT_RESULT(o, Result::Ok) << "the fault, without the raw pixels";
+
+                im.raw = light.data();
+                Output r = FindStar(im, 100, 81, 15, Mode::Centroid, 0.0, 99.0, maxADU);
+                EXPECT_TRUE(r.found);
+                EXPECT_RESULT(r, peak > 65535 ? Result::Saturated : Result::Ok) << pedestal << " " << maxADU;
+                // nothing else depends on them
+                EXPECT_EQ(r.x, o.x);
+                EXPECT_EQ(r.y, o.y);
+                EXPECT_EQ(r.mass, o.mass);
+                EXPECT_EQ(r.snr, o.snr);
+                EXPECT_EQ(r.peakVal, o.peakVal);
+            }
+}
+
+TEST(StarFindSynthetic, AHotPixelTheDarkRemovedDoesNotMakeAStarSaturated)
+{
+    std::vector<unsigned short> light = StarFrame(100.3, 80.6, 1.5, 30000, 10, 1);
+    std::vector<unsigned short> px = LessDark(light, 700, 10, 0);
+    light[(size_t) 84 * W + 110] = 65535; // full in the dark too, so it is gone in the subtracted frame
+    px[(size_t) 84 * W + 110] = 0;
+    StarImage im = View(px, W, H);
+    im.raw = light.data();
+    EXPECT_RESULT(FindStar(im, 100, 81, 15, Mode::Centroid, 0.0, 99.0, 65535), Result::Ok);
+}
+
+// --- a sky clipped at zero (#355) ---
+
+TEST(StarFindSynthetic, EmptySkyClippedAtZeroIsNotAStar)
+{
+    // up to 94 % of these frames gave a star
+    for (double noise : { 3.0, 20.0, 60.0 })
+        for (double level : { -0.5, 0.0, 0.3, 0.7, 1.0, 2.0, 5.0 }) // of the noise
+        {
+            int found = 0;
+            for (uint32_t seed = 1; seed <= 100; ++seed)
+            {
+                synth::Frame f(W, H, level * noise);
+                synth::AddNoise(f, noise, seed);
+                found += Find(synth::Quantize(f), 100, 80, 1.5, 10.0).found;
+            }
+            EXPECT_EQ(found, 0) << "sky " << level << " x noise " << noise;
+        }
+}
+
+TEST(StarFindSynthetic, StarOnAClippedSkyMeasuresAsOnABrightOne)
+{
+    // also next to a brighter star, in the part of the sky where the noise is measured
+    double const noise = 20.0;
+    for (bool neighbour : { false, true })
+    {
+        double brightSkyMass = 0.0;
+        for (double level : { 10.0, 1.0, 0.0, -0.5, -1.0 })
+        {
+            int found = 0;
+            double mass = 0.0;
+            for (uint32_t seed = 1; seed <= 100; ++seed)
+            {
+                synth::Frame f(W, H, level * noise);
+                synth::AddStar(f, 100.2, 80.1, 1.4, synth::FluxForPeak(12 * noise, 1.4));
+                if (neighbour)
+                    synth::AddStar(f, 113.0, 80.0, 1.4, synth::FluxForPeak(100 * noise, 1.4));
+                synth::AddNoise(f, noise, seed);
+                Output o = Find(synth::Quantize(f), 100, 80, 1.5, 10.0, 0, Mode::Centroid, 4);
+                found += o.found && std::fabs(o.x - 100.2) < 0.5 && std::fabs(o.y - 80.1) < 0.5;
+                mass += o.mass / 100;
+            }
+            EXPECT_GE(found, 99) << "sky " << level << (neighbour ? ", neighbour" : "");
+            if (level == 10.0)
+                brightSkyMass = mass;
+            EXPECT_NEAR(mass / brightSkyMass, 1.0, 0.1) << "sky " << level << (neighbour ? ", neighbour" : "");
+        }
     }
 }
 

@@ -128,6 +128,8 @@ bool usImage::Init(const wxSize& size)
     Size = size;
     Subframe = wxRect(0, 0, 0, 0);
     MinADU = MaxADU = MedianADU = 0;
+    delete[] BeforeDark;
+    BeforeDark = nullptr;
 
     if (NPixels != prev)
     {
@@ -159,6 +161,16 @@ void usImage::SwapImageData(usImage& other)
     unsigned short *t = ImageData;
     ImageData = other.ImageData;
     other.ImageData = t;
+}
+
+// Copy the pixels before a dark is subtracted: star saturation is judged on them (#355). Without memory for it there is no
+// copy, and the subtracted pixels are used.
+void usImage::KeepBeforeDark()
+{
+    delete[] BeforeDark;
+    BeforeDark = new (std::nothrow) unsigned short[NPixels];
+    if (BeforeDark)
+        memcpy(BeforeDark, ImageData, NPixels * sizeof(unsigned short));
 }
 
 void usImage::CalcStats()
