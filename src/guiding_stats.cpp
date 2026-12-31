@@ -539,9 +539,6 @@ double AxisStats::GetLinearFitResults(double *Slope, double *Intercept, double *
         return 0.;
     }
 
-    double currentVariance = 0.;
-    double currentMean = 0.;
-
     double slope = ((numVals * sumXY) - (sumX * sumY)) / ((numVals * sumXSq) - (sumX * sumX));
     // double constrainedSlope = sumXY / sumXSq;          // Possible future use, slope value if intercept is constrained to be
     // zero
@@ -549,21 +546,15 @@ double AxisStats::GetLinearFitResults(double *Slope, double *Intercept, double *
 
     if (Sigma)
     {
-        // Apply the linear fit to the data points and compute their resultant sigma
-        for (size_t inx = 0; inx < numVals; inx++)
+        // The spread of the data points around the line. The residuals of the fit have a mean of zero, so their sum of
+        // squares needs no mean taken off
+        double sumResidualSq = 0.;
+        for (const StarDisplacement& entry : guidingEntries)
         {
-            double newVal = guidingEntries[inx].StarPos - (guidingEntries[inx].DeltaTime * slope + intcpt);
-            if (inx == 0)
-                currentMean = newVal;
-            else
-            {
-                double delta = newVal - currentMean;
-                double newMean = currentMean + delta / numVals;
-                currentVariance += delta * delta;
-                currentMean = newMean;
-            }
+            double residual = entry.StarPos - (entry.DeltaTime * slope + intcpt);
+            sumResidualSq += residual * residual;
         }
-        *Sigma = sqrt(currentVariance / (numVals - 1));
+        *Sigma = sqrt(sumResidualSq / (numVals - 1));
     }
 
     *Slope = slope;

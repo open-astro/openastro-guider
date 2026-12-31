@@ -121,7 +121,7 @@ struct MinMoveInputs
     double pxScale = 0.;
     bool multiStar = false; // multi-star guiding was on when the run started
     bool hpEncoders = false;
-    double smartDefaultDecMinMove = 0.; // fallback when the measurement is not credible
+    double smartDefaultDecMinMove = 0.; // fallback when there is no measurement
 };
 
 struct MinMoveRecs
@@ -129,12 +129,12 @@ struct MinMoveRecs
     double ra = 0.;
     double dec = 0.;
     bool seeingBased = false; // false = fell back to the smart default
-    double seeingEstimatePx = 0.; // best drift-corrected Dec RMS
+    double seeingEstimatePx = 0.; // best drift-corrected Dec RMS, 0 without one
 };
 
 // Seeing-based min-move from the drift-corrected Dec scatter; long runs use
 // the quietest overlapping 2-minute window. A window does not span a gap of
-// over 30 s in the samples.
+// over 30 s in the samples. At most 1.25 arc-sec.
 MinMoveRecs ComputeMinMoveRecs(const AxisStats& decAxis, const MinMoveInputs& in);
 
 struct ExposureRange
