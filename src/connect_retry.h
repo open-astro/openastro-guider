@@ -183,7 +183,7 @@ struct Gates
 {
     bool shuttingDown = false;
     bool darkBuild = false; // a dark-library / defect-map build is capturing (#100)
-    bool paSession = false; // a set_pa_session lease is held
+    bool paSession = false; // a set_pa_session lease is held: the mount and rotator wait, the camera does not (#371)
     bool guidingAssistant = false;
     bool connectInProgress = false; // a connect or disconnect call is on the stack (re-entrant event loop)
     bool captureActive = false;

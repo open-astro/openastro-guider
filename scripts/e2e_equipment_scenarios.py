@@ -2446,7 +2446,7 @@ GOOD_FRAME = ["SingleFrameComplete(True)", STOPPED]
 def scenario_reconnect_ends_with_capture(lane):
     """#340: a camera reconnect whose first frame fails and ends the capture (a single exposure, or a loop with a stop
     pending) is EquipmentReconnectFailed, not EquipmentReconnected; the camera stays connected, so the next frame is
-    taken even in a PA session, which the #104 retry waits for, and that good frame sends the EquipmentReconnected.
+    taken at once, also in a PA session, and that good frame sends the EquipmentReconnected.
     A stop that only cuts the frame short still confirms the reconnect (#243). One camera reconnect in each part, the
     most the 60 s throttle allows."""
     cli, fake = lane.cli, lane.fake
@@ -2656,6 +2656,32 @@ def scenario_single_frame_in_full_pause(lane):
     expect(got == GOOD_FRAME, f"a single exposure after the pause: {got}, expected {GOOD_FRAME}")
     return ("in a full pause a single exposure and a stopped loop end, a failed exposure keeps the pause, and the next "
             "capture is accepted")
+
+
+def scenario_camera_back_in_pa_session(lane):
+    """#371: the camera drops out for real during a PA session. The background retry connects it during the session, and
+    the next capture_single_frame is good."""
+    cli, fake = lane.cli, lane.fake
+    cli.call("stop_capture")
+    cli.wait_state("Stopped", 30)
+    lane.wait_reconnect_window()
+    cli.call("set_pa_session", {"active": True, "timeout_s": 600})
+    mark = cli.mark()
+    try:
+        fake.request("PUT", "/fake/unplug", {"unplugged": "true"})
+        try:
+            got = single_frame(cli)
+            expect("SingleFrameComplete(False)" in got and camera_connected(cli) is False,
+                   f"a frame with the camera unplugged: {got}, connected {camera_connected(cli)}")
+        finally:
+            fake.request("PUT", "/fake/unplug", {"unplugged": "false"})
+        cli.wait_events(mark, "EquipmentReconnected", timeout=RETRY_FIRST_S + 45)
+        expect(cli.call("get_pa_session")["active"] is True, "the PA session ended")
+        got = single_frame(cli)
+        expect(got == GOOD_FRAME, f"the next frame in the session: {got}")
+    finally:
+        cli.call("set_pa_session", {"active": False})
+    return "unplugged and back during a PA session: EquipmentReconnected and a good frame before its end"
 
 
 def scenario_ga_exit_restore(lane):
@@ -2908,6 +2934,8 @@ def run_faults(lane, args):
             ("a camera reconnect whose first frame comes in a full pause (#340)",
              lambda: scenario_reconnect_while_paused(lane), False),
             ("the last frame of a capture in a full pause (#370)", lambda: scenario_single_frame_in_full_pause(lane), False),
+            ("a camera that drops out in a PA session is reconnected during it (#371)",
+             lambda: scenario_camera_back_in_pa_session(lane), False),
             ("Guiding Assistant settings restored on exit", lambda: scenario_ga_exit_restore(lane), False)):
         if calibrated:
             lane.step_from_known_start(name, fn, guiding)

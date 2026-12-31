@@ -129,7 +129,8 @@ bool DarkBuildActive();
 // through MyFrame::TryReconnect() once it has ended (#100).
 void DeferCameraReconnectUntilDarkBuildEnds();
 
-// True while a set_pa_session lease is held. The background connect retry (#104) waits on it.
+// True while a set_pa_session lease is held. The background connect retry (#104) of the mount and the rotator waits on
+// it, the camera's does not (#371).
 bool PaSessionActive();
 
 #endif

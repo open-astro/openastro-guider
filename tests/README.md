@@ -142,6 +142,7 @@ the first run's log):
 | faults: `EquipmentReconnected` sent once (#340) | guiding drops the failed frame after a reconnect and is stopped during the next one: `EquipmentReconnectFailed`. The camera is then disconnected, fails to connect once and is connected by the #104 retry: one `EquipmentReconnected`, none with the frames after it |
 | faults: camera reconnect whose first frame comes in a full pause (#340) | `set_paused` with `full` ignores frames, but a good one after a reconnect sends `EquipmentReconnected` at once, and a failed one makes a stop during the next frame `EquipmentReconnectFailed` |
 | faults: the last frame of a capture in a full pause (#370) | `set_paused` with `full` during a `capture_single_frame`, one requested during the pause, and one after it: each ends with `SingleFrameComplete` and `LoopingExposuresStopped`. One that fails keeps the pause. A loop whose `stop_capture` comes right before the pause ends with `LoopingExposuresStopped`, and the state is `Stopped` |
+| faults: camera back during a PA session (#371) | the camera is unplugged during a `set_pa_session` lease and plugged in again: `EquipmentReconnected` comes and the next `capture_single_frame` is good while the lease is still held |
 | faults: GA exit restore | `shutdown` while a Guiding Assistant run measures: the daemon exits 0, and after a restart the multi-star and variable-delay settings the run had turned off read as before it |
 
 The job fails on a failed check, on the daemon crashing or exiting non-zero

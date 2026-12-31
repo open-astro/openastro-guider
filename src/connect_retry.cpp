@@ -270,7 +270,7 @@ std::string RetryBlocker(GearDevice d, const Gates& g)
         return "shutting down";
     if (g.darkBuild)
         return "dark-frame capture in progress";
-    if (g.paSession)
+    if (g.paSession && d != GearDevice::Camera) // the alignment needs the camera, and holds off other clients (#371)
         return "polar-alignment session in progress";
     if (g.guidingAssistant)
         return "Guiding Assistant is running";

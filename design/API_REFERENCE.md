@@ -72,7 +72,7 @@ and this **session lease** so nothing else can fight ARA for the camera mid-rout
 
 | Method | Params | Description |
 |--------|--------|-------------|
-| `set_pa_session` | `active` (bool), `timeout_s` (10–3600, default 600) | Start/renew (or end) a PA session. While active, `guide`, `loop`, `dither`, `guide_pulse`, `build_dark_library`, `build_defect_map_darks`, and `set_connected` are rejected with *"polar-alignment session in progress"*; `capture_single_frame`, `find_star`, `get_star_centroids`, `stop_capture` stay available. The lease auto-expires (renew by calling again) so a crashed orchestrator can't wedge the daemon. Starting is rejected while calibrating/guiding. |
+| `set_pa_session` | `active` (bool), `timeout_s` (10–3600, default 600) | Start/renew (or end) a PA session. While active, `guide`, `loop`, `dither`, `guide_pulse`, `build_dark_library`, `build_defect_map_darks`, and `set_connected` are rejected with *"polar-alignment session in progress"*; `capture_single_frame`, `find_star`, `get_star_centroids`, `stop_capture` stay available. A camera that drops out is reconnected in the background during the session; a mount or rotator only after it (#371). The lease auto-expires (renew by calling again) so a crashed orchestrator can't wedge the daemon. Starting is rejected while calibrating/guiding. |
 | `get_pa_session` | — | `{active, expires_in_s?}`. |
 
 ## Guiding Assistant (headless)
