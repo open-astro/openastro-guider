@@ -351,6 +351,18 @@ set_property(TARGET test_bin_pixels PROPERTY FOLDER "Unit tests")
 add_test(NAME test_bin_pixels COMMAND test_bin_pixels)
 
 ############################################################################
+# test_bad_pixels  --  bad_pixels.cpp: the hot and cold pixels a defect map is
+# chosen from, many with the same value (#351). std-only.
+############################################################################
+add_executable(test_bad_pixels
+  ${PHD_TESTS_DIR}/image/test_bad_pixels.cpp
+  ${phd_src_dir}/bad_pixels.cpp
+)
+target_link_libraries(test_bad_pixels PRIVATE phd_test_common)
+set_property(TARGET test_bad_pixels PROPERTY FOLDER "Unit tests")
+add_test(NAME test_bad_pixels COMMAND test_bad_pixels)
+
+############################################################################
 # test_imaging_gear  --  imaging_gear.cpp / imaging_gear_poller.cpp: the
 # imaging-train guide log lines (design/IMAGING_GEAR_LOG.md), pixel scale,
 # unknown values, Alpaca device selection, and the background poller
