@@ -53,6 +53,9 @@ enum class Mode
 // Result::Saturated for a Peak-mode call — a fully saturated frame comes back
 // Result::Ok. Fixing it would change guiding detection behaviour, so it is
 // tracked rather than changed here (see design/GUIDER_TODO.md).
+//
+// Different from Star::Find (#355): saturation is judged on the pixels before the
+// dark was subtracted, and a sky clipped at zero has its mean and noise corrected.
 
 // Mirrors Star::FindResult (subset reachable from the pixel math; the higher-
 // level STAR_TOO_NEAR_EDGE / STAR_MASSCHANGE are decided by callers).
@@ -72,6 +75,7 @@ enum class Result
 struct StarImage
 {
     const unsigned short *data = nullptr;
+    const unsigned short *raw = nullptr; // the same pixels before a dark was subtracted; null: data is as captured
     int width = 0;
     int height = 0;
     bool subframeEmpty = true;

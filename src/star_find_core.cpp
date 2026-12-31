@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace
@@ -101,6 +102,68 @@ double hfr(std::vector<R2M>& vec, double cx, double cy, double mass)
     return hfr;
 }
 
+// The mean and noise of a sky so dark that part of its pixels is clipped at zero (#355). Measured as they are, the noise
+// reads too low, down to 0, and empty sky is over the threshold. So this fits a normal distribution of which only the
+// part above zero is seen (expectation maximisation); the mean can be below zero.
+void ClippedSky(const std::vector<unsigned short>& sky, double *mean, double *sigma2)
+{
+    double const CLIP = 0.5; // smaller values were rounded to zero
+    double const MIN_SIGMA = 0.5; // rounding alone gives 0.3
+    // Start from all pixels: the usual rejection beyond two sigma has thrown out all but the clipped ones by now
+    double all = 0., allSq = 0.;
+    for (unsigned short val : sky)
+    {
+        all += val;
+        allSq += (double) val * val;
+    }
+    double mu = all / sky.size();
+    double sigma = std::max(sqrt(std::max(allSq / sky.size() - mu * mu, 0.0)), MIN_SIGMA);
+
+    double used = 0.;
+    for (int pass = 0; pass < 12; pass++)
+    {
+        // After a first fit to all of them, leave out the pixels of other stars. Not before it: when most of the sky is
+        // clipped, the few pixels left are all there is to see of the noise
+        double const top = pass ? std::max(mu + 3.0 * sigma, 1.0) : 65535.0;
+        double n0 = 0., n = 0., sum = 0., sumSq = 0.;
+        for (unsigned short val : sky)
+        {
+            if (val > top)
+                continue;
+            n += 1.;
+            if (val == 0)
+                n0 += 1.;
+            sum += val;
+            sumSq += (double) val * val;
+        }
+        if (n == used)
+            break;
+        used = n;
+        if (n0 >= n)
+            return; // nothing left to fit
+        for (int i = 0; i < 200; i++)
+        {
+            // what the clipped pixels are on average, given mu and sigma
+            double const a = (CLIP - mu) / sigma;
+            double const below = std::max(0.5 * erfc(-a / sqrt(2.0)), 1e-12);
+            double const ratio = exp(-0.5 * a * a) / sqrt(2.0 * M_PI) / below;
+            double const m0 = mu - sigma * ratio;
+            double const v0 = sigma * sigma * std::max(1.0 - a * ratio - ratio * ratio, 0.0);
+            double const newMu = (sum + n0 * m0) / n;
+            double const var = (sumSq + n0 * (v0 + m0 * m0)) / n - newMu * newMu;
+            double const newSigma = std::max(sqrt(std::max(var, 0.0)), MIN_SIGMA);
+            bool const done = fabs(newMu - mu) + fabs(newSigma - sigma) < 1e-3 * sigma;
+            mu = newMu;
+            sigma = newSigma;
+            if (done)
+                break;
+        }
+    }
+
+    *mean = mu;
+    *sigma2 = sigma * sigma;
+}
+
 } // namespace
 
 namespace star_find
@@ -149,6 +212,7 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
     int peak_x = 0, peak_y = 0;
     unsigned int peak_val = 0;
     unsigned short max3[3] = { 0, 0, 0 };
+    int max3Pos[3] = { 0, 0, 0 }; // where they are in the image
 
     if (mode == Mode::Peak)
     {
@@ -192,12 +256,15 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
                     peak_y = y;
                 }
 
-                if (p > max3[0])
-                    std::swap(p, max3[0]);
-                if (p > max3[1])
-                    std::swap(p, max3[1]);
-                if (p > max3[2])
-                    std::swap(p, max3[2]);
+                int pos = y * rowsize + x;
+                for (int i = 0; i < 3; i++)
+                {
+                    if (p > max3[i])
+                    {
+                        std::swap(p, max3[i]);
+                        std::swap(pos, max3Pos[i]);
+                    }
+                }
             }
         }
 
@@ -293,6 +360,31 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
         return out;
     }
 
+    if (mode != Mode::Peak)
+    {
+        std::vector<unsigned short> sky;
+        size_t zeros = 0;
+        for (int y = start_y; y <= end_y; y++)
+        {
+            for (int x = start_x; x <= end_x; x++)
+            {
+                int const r2 = (x - peak_x) * (x - peak_x) + (y - peak_y) * (y - peak_y);
+                if (r2 <= A2 || r2 > B2)
+                    continue;
+                sky.push_back(imgdata[y * rowsize + x]);
+                zeros += sky.back() == 0;
+            }
+        }
+        // Under 2 % is a sky two sigma above zero, where the clipping does not matter yet. Over 90 % (1.3 sigma below
+        // zero) too little is left to tell the noise from a star in the annulus, and a star beside another would be
+        // lost: the noise is then too low, as it always was, and empty sky can still be taken for a star
+        if (zeros * 50 > sky.size() && zeros * 10 < sky.size() * 9)
+        {
+            ClippedSky(sky, &mean_bg, &sigma2_bg);
+            sigma_bg = sqrt(sigma2_bg);
+        }
+    }
+
     unsigned short thresh;
 
     double cx = 0.0;
@@ -310,7 +402,8 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
     }
     else
     {
-        thresh = (unsigned short) (mean_bg + 3.0 * sigma_bg + 0.5);
+        // at least 1: a sky far below zero must not put the clipped pixels over the threshold
+        thresh = (unsigned short) std::max(mean_bg + 3.0 * sigma_bg + 0.5, 1.0);
 
         // find pixels over threshold within aperture; compute mass and centroid
 
@@ -405,13 +498,21 @@ Output FindStar(const StarImage& img, int base_x, int base_y, int searchRegion, 
     }
 
     // check for saturation
-    unsigned int mx = (unsigned int) max3[0];
-
-    // remove pedestal
-    if (mx >= img.pedestal)
-        mx -= img.pedestal;
+    unsigned int mx;
+    if (img.raw)
+    {
+        // A dark was subtracted, so a full pixel no longer reads full, and full pixels no longer read the same (#355).
+        // The brightest pixels are judged as they were captured. A 0 has no position: none are collected in Peak mode
+        for (int i = 0; i < 3; i++)
+            max3[i] = max3[i] ? img.raw[max3Pos[i]] : 0;
+        std::sort(max3, max3 + 3, std::greater<unsigned short>());
+        mx = max3[0];
+    }
     else
-        mx = 0; // unlikely
+    {
+        // remove pedestal
+        mx = max3[0] >= img.pedestal ? max3[0] - img.pedestal : 0;
+    }
 
     if (maxADU > 0)
     {

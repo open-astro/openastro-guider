@@ -257,6 +257,14 @@ def settle_events(cli, start, quiet_s=1.0, timeout=10.0):
 
 def names_of(evs, skip=("LoopingExposures", "GuideStep", "Settling", "StarSelected", "GuidingAssistantProgress")):
     return [e["Event"] for e in evs if e["Event"] not in skip]
+def mark_after_config_events(cli):
+    """cli.mark() for a step that must show its own ConfigurationChange. The guider sends none while the one of an
+    earlier call is a moment old (EventServer::NotifyConfigurationChange), so without the wait the step's was
+    sometimes missing."""
+    settle_events(cli, cli.mark())
+    return cli.mark()
+
+
 
 
 def alerts(evs, text=None):
@@ -592,7 +600,7 @@ def scenario_connect_side_effects(lane):
            "set_selected_rotator Simulator, then None, did not both return 0")
 
     # connect all: the camera's pixel size is not the profile's, so the #139 adjustment is made, once
-    start = cli.mark()
+    start = mark_after_config_events(cli)
     expect(cli.call("set_connected", {"connected": True}, timeout=60) == 0, "set_connected true did not return 0")
     evs = settle_events(cli, start)
     names = names_of(evs)
@@ -1000,7 +1008,7 @@ def scenario_binning_change(lane, args):
     cli.call("set_profile_setup", {"software_binning": 2})
     try:
         # a binning change is not a pixel size change: no #139 latch, no Alert, the calibration auto-loaded
-        start = cli.mark()
+        start = mark_after_config_events(cli)
         cli.call("set_connected", {"connected": True}, timeout=60)
         evs = settle_events(cli, start)
         expect(cli.call("get_camera_binning") == 2, f"camera binning {cli.call('get_camera_binning')}, expected 2")

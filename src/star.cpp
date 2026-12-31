@@ -84,6 +84,7 @@ bool Star::Find(const usImage *pImg, int searchRegion, int base_x, int base_y, F
     // Build a wx-free view of the image and run the pure pixel math.
     star_find::StarImage im;
     im.data = pImg->ImageData;
+    im.raw = pImg->BeforeDark;
     im.width = pImg->Size.GetWidth();
     im.height = pImg->Size.GetHeight();
     im.subframeEmpty = pImg->Subframe.IsEmpty();

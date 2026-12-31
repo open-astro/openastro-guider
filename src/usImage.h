@@ -39,6 +39,7 @@ class usImage
 {
 public:
     unsigned short *ImageData; // Pointer to raw data
+    unsigned short *BeforeDark; // ImageData as captured, before a dark was subtracted; null if none was
     wxSize Size; // Dimensions of image
     wxRect Subframe; // where the valid data is
     wxRect LimitFrame; // associated frame limit, empty rect when no frame limit
@@ -61,15 +62,20 @@ public:
     const unsigned int ImageId;
 
     usImage()
-        : ImageData(nullptr), NPixels(0), MinADU(0), MaxADU(0), MedianADU(0), FiltMin(0), FiltMax(0), ImgExpDur(0),
-          ImgStackCnt(1), Binning(0), BitsPerPixel(0), Gain(0), Pedestal(0), FrameNum(0), ImageId(NextImageId())
+        : ImageData(nullptr), BeforeDark(nullptr), NPixels(0), MinADU(0), MaxADU(0), MedianADU(0), FiltMin(0), FiltMax(0),
+          ImgExpDur(0), ImgStackCnt(1), Binning(0), BitsPerPixel(0), Gain(0), Pedestal(0), FrameNum(0), ImageId(NextImageId())
     {
     }
-    ~usImage() { delete[] ImageData; }
+    ~usImage()
+    {
+        delete[] ImageData;
+        delete[] BeforeDark;
+    }
 
     bool Init(const wxSize& size);
     bool Init(int width, int height) { return Init(wxSize(width, height)); }
     void SwapImageData(usImage& other);
+    void KeepBeforeDark();
     void CalcStats();
     void InitImgStartTime();
     bool CopyFrom(const usImage& src);
