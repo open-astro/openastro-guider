@@ -9,8 +9,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <vector>
 
 #include "guiding_assistant_math.h"
@@ -20,15 +22,13 @@ using namespace ga_math;
 namespace
 {
 
-// One sample every `cadence` seconds, wall clock advancing in whole seconds
-// like wxGetCurrentTime() does in the app.
+// One sample every `cadence` seconds.
 Sample MakeSample(int i, double cadence, double ra, double dec, double snr = 20.0, double mass = 1000.0)
 {
     Sample s;
     s.ra = ra;
     s.dec = dec;
     s.time = i * cadence;
-    s.wallSecs = 1000 + (long) std::floor(i * cadence);
     s.snr = snr;
     s.mass = mass;
     return s;
@@ -69,12 +69,26 @@ TEST(GuidingAssistantAccumulator, CountsSamplesAndAveragesSnrAndMass)
 
 TEST(GuidingAssistantAccumulator, LinearDecDriftIsRecoveredInPxPerMinute)
 {
-    // dec drifts 0.5 px/min = 1/120 px/s; the dialog fits dec against the
-    // integer wall-clock seconds and scales the slope by 60.
+    // dec drifts 0.5 px/min = 1/120 px/s; the fit's slope is per second,
+    // scaled by 60.
     Accumulator acc;
     acc.Reset(2.0);
     for (int i = 0; i < 60; i++)
         acc.AddSample(MakeSample(i, 2.0, 0.0, (i * 2.0) / 120.0));
+    EXPECT_NEAR(acc.DecDriftPxPerMin(), 0.5, 1e-9);
+}
+
+TEST(GuidingAssistantAccumulator, DecDriftUsesTheExactSampleTimes)
+{
+    // Sub-second cadence from an arbitrary zero: whole-second times would put several samples on one time (#345)
+    Accumulator acc;
+    acc.Reset(0.5);
+    for (int i = 0; i < 10; i++)
+    {
+        Sample s = MakeSample(i, 0.7, 0.0, i * 0.7 / 120.0);
+        s.time += 86400.25;
+        acc.AddSample(s);
+    }
     EXPECT_NEAR(acc.DecDriftPxPerMin(), 0.5, 1e-9);
 }
 
@@ -104,10 +118,53 @@ TEST(GuidingAssistantAccumulator, HighFrequencyRmsIgnoresSlowDriftButSeesJitter)
     }
     EXPECT_LT(drift.RaHighFreqRms(), 0.05);
     EXPECT_LT(drift.DecHighFreqRms(), 0.05);
-    // the 1 s high-pass passes most of a 2 s-cadence +/-0.5 px jitter
     EXPECT_GT(jitter.RaHighFreqRms(), 0.2);
     EXPECT_GT(jitter.DecHighFreqRms(), 0.2);
     EXPECT_NEAR(jitter.TotalHighFreqRms(), std::hypot(jitter.RaHighFreqRms(), jitter.DecHighFreqRms()), 1e-12);
+}
+
+TEST(GuidingAssistantAccumulator, SeeingReadsItsTrueSizeAtEveryExposure)
+{
+    // #354: a true 1.00 px read 0.58, 0.42, 0.34 and 0.25 at 1, 2, 3 and 5 s, on top of a drift and a periodic error
+    for (double cadence : { 0.5, 1.0, 2.0, 3.0, 5.0, 10.0 })
+    {
+        std::mt19937 rng(static_cast<unsigned int>(10 * cadence));
+        std::normal_distribution<double> seeing(0.0, 1.0);
+        double sumRa = 0.0, sumDec = 0.0;
+        const int RUNS = 40;
+        for (int run = 0; run < RUNS; run++)
+        {
+            Accumulator acc;
+            acc.Reset(cadence);
+            for (int i = 0; i * cadence <= 600.0; i++)
+            {
+                double const t = i * cadence;
+                acc.AddSample(MakeSample(i, cadence, 0.01 * t + 5.0 * sin(2.0 * M_PI * t / 480.0) + seeing(rng),
+                                         -0.05 * t + seeing(rng)));
+            }
+            sumRa += acc.RaHighFreqRms() / RUNS;
+            sumDec += acc.DecHighFreqRms() / RUNS;
+        }
+        EXPECT_NEAR(sumRa, 1.0, 0.05) << cadence << " s";
+        EXPECT_NEAR(sumDec, 1.0, 0.05) << cadence << " s";
+    }
+}
+
+TEST(GuidingAssistantAccumulator, SeeingDoesNotSpanAGapAndTakesUnevenSamples)
+{
+    Accumulator acc;
+    acc.Reset(2.0);
+    double t = 0.0;
+    for (int i = 0; i < 100; i++)
+    {
+        Sample s;
+        t += i == 50 ? 90.0 : (i % 3 ? 1.0 : 4.0); // the star lost for 90 s, and it comes back 20 px away
+        s.time = t;
+        s.ra = s.dec = 0.1 * t + (i >= 50 ? 20.0 : 0.0);
+        acc.AddSample(s);
+    }
+    EXPECT_NEAR(acc.RaHighFreqRms(), 0.0, 1e-9);
+    EXPECT_NEAR(acc.MaxRaRatePxPerSec(), 0.1, 1e-9);
 }
 
 TEST(GuidingAssistantAccumulator, PeaksAreLargestSampleToSampleDeltas)
@@ -122,17 +179,63 @@ TEST(GuidingAssistantAccumulator, PeaksAreLargestSampleToSampleDeltas)
     EXPECT_NEAR(acc.DecPeak(), 0.4, 1e-12);
 }
 
-TEST(GuidingAssistantAccumulator, MaxRaRateTracksLowPassFilteredSlope)
+TEST(GuidingAssistantAccumulator, MaxRaRateOfASteadyRamp)
 {
-    // A steady 0.05 px/s RA ramp: once the low-pass filter has caught up, the
-    // filtered rate approaches the true slope and never exceeds it.
     Accumulator acc;
     acc.Reset(1.0);
     for (int i = 0; i < 200; i++)
         acc.AddSample(MakeSample(i, 1.0, 0.05 * i, 0.0));
-    EXPECT_GT(acc.MaxRaRatePxPerSec(), 0.045);
-    EXPECT_LE(acc.MaxRaRatePxPerSec(), 0.05 + 1e-9);
+    EXPECT_NEAR(acc.MaxRaRatePxPerSec(), 0.05, 1e-9);
+    EXPECT_TRUE(acc.MaxRaRateSignificant());
     EXPECT_GE(acc.RaPeakToPeak(), 0.0);
+}
+
+TEST(GuidingAssistantAccumulator, MaxRaRateIsTheMountsNotTheSeeings)
+{
+    // #354: with 1 px of seeing a mount without drift read 0.42 px/s. A periodic error of 10 px over 480 s moves at up
+    // to 0.131 px/s.
+    std::mt19937 rng(354);
+    std::normal_distribution<double> seeing(0.0, 1.0);
+    const int RUNS = 200;
+    for (double cadence : { 1.0, 2.0, 5.0 })
+        for (double seconds : { 120.0, 600.0 })
+        {
+            int stillSignificant = 0, movingSignificant = 0;
+            double sumStill = 0.0, sumMoving = 0.0;
+            for (int run = 0; run < RUNS; run++)
+            {
+                Accumulator still, moving;
+                still.Reset(cadence);
+                moving.Reset(cadence);
+                for (int i = 0; i * cadence <= seconds; i++)
+                {
+                    double const noise = seeing(rng);
+                    still.AddSample(MakeSample(i, cadence, noise, 0.0));
+                    moving.AddSample(MakeSample(i, cadence, 10.0 * sin(2.0 * M_PI * i * cadence / 480.0) + noise, 0.0));
+                }
+                stillSignificant += still.MaxRaRateSignificant();
+                movingSignificant += moving.MaxRaRateSignificant();
+                sumStill += still.MaxRaRatePxPerSec() / RUNS;
+                sumMoving += moving.MaxRaRatePxPerSec() / RUNS;
+            }
+            EXPECT_LT(sumStill, 0.05) << cadence << " s, " << seconds << " s run";
+            EXPECT_NEAR(sumMoving, 0.131, 0.03) << cadence << " s, " << seconds << " s run";
+            EXPECT_LE(stillSignificant, RUNS / 100) << cadence << " s, " << seconds << " s run";
+            // 95 % of the 2-minute runs at 5 s, which have only 13 samples in a minute, and all of the others
+            bool const few = cadence == 5.0 && seconds == 120.0;
+            EXPECT_GE(movingSignificant, few ? RUNS * 88 / 100 : RUNS) << cadence << " s, " << seconds << " s run";
+        }
+}
+
+TEST(GuidingAssistantAccumulator, MaxRaRateIsMeasuredOverMostOfAMinute)
+{
+    Accumulator acc;
+    acc.Reset(2.0);
+    for (int i = 0; i <= 40; i++)
+    {
+        acc.AddSample(MakeSample(i, 2.0, 0.1 * (i % 2), 0.0));
+        EXPECT_EQ(acc.MaxRaRateMeasured(), i >= 24) << 2 * i << " s"; // 48 s
+    }
 }
 
 TEST(GuidingAssistantAccumulator, ResetClearsEverything)
@@ -148,15 +251,42 @@ TEST(GuidingAssistantAccumulator, ResetClearsEverything)
 }
 
 // ---------------------------------------------------------------------------
-// Polar alignment error (Barrett): 3.8197 * |dec drift px/min| * scale / cos(dec)
+// Polar alignment error: 3.8093 * |dec drift px/min| * scale, at any declination
 // ---------------------------------------------------------------------------
 
 TEST(GuidingAssistantMath, PolarAlignmentErrorFromDecDrift)
 {
-    EXPECT_NEAR(PolarAlignErrorArcmin(1.0, 2.0, false, 0.0), 7.6394, 1e-9);
-    EXPECT_NEAR(PolarAlignErrorArcmin(-1.0, 2.0, false, 0.0), 7.6394, 1e-9); // sign-insensitive
-    // at dec 60 deg cos = 0.5 -> doubled
-    EXPECT_NEAR(PolarAlignErrorArcmin(1.0, 2.0, true, M_PI / 3.0), 15.2788, 1e-9);
+    EXPECT_NEAR(PolarAlignErrorArcmin(1.0, 2.0), 7.6186, 1e-9);
+    EXPECT_NEAR(PolarAlignErrorArcmin(-1.0, 2.0), 7.6186, 1e-9); // sign-insensitive
+}
+
+TEST(GuidingAssistantMath, PolarAlignmentErrorOfARotatedSkyIsTheSameAtEveryDec)
+{
+    // #345: dividing by cos(dec) doubled it at Dec 60 and made it almost 6x at Dec 80. The sky turns about the true
+    // pole (z); the mount's pole is 10' off, in the x-z plane, and it reads a star's Dec from its own pole. A 120 s
+    // run at each hour angle: the largest result is the error, and none is more than it.
+    const double trueErrorArcmin = 10.0;
+    const double tilt = trueErrorArcmin / 60.0 * M_PI / 180.0;
+    const double sidereal = 2.0 * M_PI / 86164.0905; // rad/s
+    const double pxScale = 3.87;
+    for (double decDeg : { -60.0, 0.0, 30.0, 60.0, 80.0 })
+    {
+        double const dec = decDeg * M_PI / 180.0;
+        double largest = 0.0;
+        for (int haDeg = 0; haDeg < 360; haDeg += 5)
+        {
+            Accumulator acc;
+            acc.Reset(2.0);
+            for (int i = 0; i <= 60; i++)
+            {
+                double const angle = haDeg * M_PI / 180.0 + sidereal * 2.0 * i;
+                double const mountDec = asin(sin(dec) * cos(tilt) + cos(dec) * cos(angle) * sin(tilt));
+                acc.AddSample(MakeSample(i, 2.0, 0.0, (mountDec - dec) * 180.0 / M_PI * 3600.0 / pxScale));
+            }
+            largest = std::max(largest, PolarAlignErrorArcmin(acc.DecDriftPxPerMin(), pxScale));
+        }
+        EXPECT_NEAR(largest, trueErrorArcmin, 0.02) << "Dec " << decDeg;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -229,13 +359,38 @@ TEST(GuidingAssistantMinMove, RaFloorApplies)
     EXPECT_NEAR(r.ra, 0.1, 1e-9);
 }
 
-TEST(GuidingAssistantMinMove, FailedSanityCheckFallsBackToSmartDefault)
+TEST(GuidingAssistantMinMove, AdviceIsCappedAtOneAndAQuarterArcsec)
 {
-    // 0.35 px at 10"/px = 3.5" > 1.25" -> not credible
-    MinMoveRecs r = ComputeMinMoveRecs(JitterDecAxis(120, 0.2), Inputs(10.0));
-    EXPECT_FALSE(r.seeingBased);
-    EXPECT_NEAR(r.dec, 0.42, 1e-12);
-    EXPECT_NEAR(r.ra, 0.42 * 0.65, 1e-12);
+    // 0.8 px * 1.65 = 1.32 -> 1.35 px at 2"/px = 2.7" -> 1.25" = 0.625 px, not the smart default of 0.42
+    MinMoveRecs r = ComputeMinMoveRecs(JitterDecAxis(120, 0.8), Inputs(2.0));
+    EXPECT_TRUE(r.seeingBased);
+    EXPECT_NEAR(r.dec, 0.625, 1e-12);
+    EXPECT_NEAR(r.ra, 0.625 * 0.65, 1e-12);
+    // never below the smallest step of the advice
+    EXPECT_NEAR(ComputeMinMoveRecs(JitterDecAxis(120, 0.2), Inputs(50.0)).dec, 0.05, 1e-12);
+}
+
+TEST(GuidingAssistantMinMove, AdviceNeverGoesDownWhenTheJitterGoesUp)
+{
+    // #352: at 3.87"/px, 0.5" of jitter gave 0.25 px and 0.8" gave 0.19 px, the smart default
+    for (double pxScale : { 0.5, 1.0, 1.49, 1.5, 3.87, 10.0 })
+        for (bool multiStar : { false, true })
+            for (int seconds : { 120, 600 })
+            {
+                MinMoveInputs in = Inputs(pxScale);
+                in.multiStar = multiStar;
+                in.smartDefaultDecMinMove = 0.19;
+                double lastDec = 0., lastRa = 0.;
+                for (double arcsec = 0.05; arcsec < 5.; arcsec += 0.05)
+                {
+                    MinMoveRecs r = ComputeMinMoveRecs(JitterDecAxis(seconds, arcsec / pxScale), in);
+                    ASSERT_GE(r.dec, lastDec) << pxScale << "\"/px, jitter " << arcsec << "\"";
+                    ASSERT_GE(r.ra, lastRa) << pxScale << "\"/px, jitter " << arcsec << "\"";
+                    lastDec = r.dec;
+                    lastRa = r.ra;
+                }
+                EXPECT_NEAR(lastDec * pxScale, 1.25, 1e-9);
+            }
 }
 
 TEST(GuidingAssistantMinMove, NoDataFallsBackToSmartDefault)
@@ -244,20 +399,108 @@ TEST(GuidingAssistantMinMove, NoDataFallsBackToSmartDefault)
     MinMoveRecs r = ComputeMinMoveRecs(empty, Inputs());
     EXPECT_FALSE(r.seeingBased);
     EXPECT_NEAR(r.dec, 0.42, 1e-12);
+    EXPECT_NEAR(r.ra, 0.42 * 0.65, 1e-12);
+    EXPECT_DOUBLE_EQ(r.seeingEstimatePx, 0.);
 }
 
 TEST(GuidingAssistantMinMove, LongRunRemovesDriftUsingSlidingWindows)
 {
     // 6 minutes with a strong 3 px/min dec drift on top of 0.2 px jitter: the
     // raw scatter is several px, but the windowed drift-corrected RMS stays
-    // near the seeing floor. (AxisStats' corrected sigma reads ~0.24 px for
-    // this alternating series; 0.24 * 1.28 rounds up to 0.35.)
+    // the jitter: 0.2 * 1.28 rounds up to 0.30.
     AxisStats dec = JitterDecAxis(360, 0.2, 3.0);
     ASSERT_GT(dec.GetSigma(), 3.0);
     MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
     EXPECT_TRUE(r.seeingBased);
-    EXPECT_LT(r.seeingEstimatePx, 0.25);
-    EXPECT_NEAR(r.dec, 0.35, 1e-9);
+    EXPECT_NEAR(r.seeingEstimatePx, 0.2, 0.01);
+    EXPECT_NEAR(r.dec, 0.30, 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// #344: a gap in the samples (a lost star) or a step of their clock. The next
+// 2-minute window used to start at the last sample at or before its target
+// time; with no sample in that minute it was the sample before the gap, where
+// the window had started already, and the search never ended.
+// ---------------------------------------------------------------------------
+
+namespace
+{
+// Jitter on Dec every `cadence` s for `seconds`, without the samples in [gapStart, gapStart + gapSecs)
+AxisStats GappedDecAxis(double seconds, double cadence, double gapStart, double gapSecs, double amplitude = 0.2)
+{
+    AxisStats s;
+    int i = 0;
+    for (double t = 0.; t <= seconds; t += cadence, i++)
+        if (t < gapStart || t >= gapStart + gapSecs)
+            s.AddGuideInfo(t, Jitter(i, amplitude), 0);
+    return s;
+}
+} // namespace
+
+TEST(GuidingAssistantMinMoveGaps, EndsForEveryGapLengthAndPlace)
+{
+    for (double seconds : { 150., 300., 600. })
+        for (double gapSecs = 30.; gapSecs <= 130.; gapSecs += 5.)
+            for (double gapStart = 0.; gapStart < seconds; gapStart += 3.7)
+            {
+                AxisStats dec = GappedDecAxis(seconds, 1.5, gapStart, gapSecs);
+                if (dec.GetCount() < 10)
+                    continue;
+                MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+                ASSERT_TRUE(r.seeingBased) << seconds << " s, gap of " << gapSecs << " s at " << gapStart;
+                ASSERT_NEAR(r.seeingEstimatePx, 0.2, 0.03) << seconds << " s, gap of " << gapSecs << " s at " << gapStart;
+            }
+}
+
+TEST(GuidingAssistantMinMoveGaps, EndsForAClockStepEitherWay)
+{
+    for (double step : { -600., -90., -60., -5., 5., 60., 90., 600. })
+        for (int at = 1; at < 300; at += 7)
+        {
+            AxisStats dec;
+            for (int i = 0; i < 300; i++)
+                dec.AddGuideInfo(2. * i + (i >= at ? step : 0.), Jitter(i, 0.2), 0);
+            MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+            ASSERT_TRUE(r.seeingBased) << "step of " << step << " s at sample " << at;
+            ASSERT_NEAR(r.seeingEstimatePx, 0.2, 0.03) << "step of " << step << " s at sample " << at;
+        }
+}
+
+TEST(GuidingAssistantMinMoveGaps, AWindowDoesNotSpanALongGap)
+{
+    // The star comes back 5 px away after 40 s (a cloud, and unguided drift): a window across the gap reads the
+    // jump as scatter, so no estimate may come from one. No stretch here is 96 s long, so each window that a
+    // longer rule would accept crosses a gap: the longest stretch gives the answer.
+    AxisStats dec;
+    int i = 0;
+    for (int stretch = 0; stretch < 4; stretch++)
+        for (int t = 0; t <= 80; t += 2, i++)
+            dec.AddGuideInfo(120. * stretch + t, 5. * stretch + Jitter(i, 0.2), 0);
+    MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+    EXPECT_TRUE(r.seeingBased);
+    EXPECT_NEAR(r.seeingEstimatePx, 0.2, 0.01);
+}
+
+TEST(GuidingAssistantMinMoveGaps, AShortRunDoesNotSpanALongGapEither)
+{
+    AxisStats dec;
+    int i = 0;
+    for (int t = 0; t <= 60; t += 2, i++)
+        dec.AddGuideInfo(t, Jitter(i, 0.2), 0);
+    for (int t = 100; t <= 120; t += 2, i++)
+        dec.AddGuideInfo(t, 5. + Jitter(i, 0.2), 0);
+    MinMoveRecs r = ComputeMinMoveRecs(dec, Inputs());
+    EXPECT_TRUE(r.seeingBased);
+    EXPECT_NEAR(r.seeingEstimatePx, 0.2, 0.01);
+}
+
+TEST(GuidingAssistantMinMoveGaps, AShortGapStaysInsideItsWindow)
+{
+    // a few lost frames: the same estimate as without them
+    MinMoveRecs whole = ComputeMinMoveRecs(GappedDecAxis(600., 2., 0., 0.), Inputs());
+    MinMoveRecs gapped = ComputeMinMoveRecs(GappedDecAxis(600., 2., 200., 10.), Inputs());
+    EXPECT_NEAR(gapped.seeingEstimatePx, whole.seeingEstimatePx, 0.01);
+    EXPECT_DOUBLE_EQ(gapped.dec, whole.dec);
 }
 
 // ---------------------------------------------------------------------------
@@ -465,6 +708,20 @@ RecommendationInputs BaseInputs()
 }
 } // namespace
 
+TEST(GuidingAssistantRecommend, NoDriftIsOnlySaidAfterALongEnoughRun)
+{
+    // #354: a run stopped after five samples said "not limited by drift" of a mount that drifts
+    RecommendationInputs in = BaseInputs();
+    in.raRateMeasured = false;
+    EXPECT_FALSE(Recommend(JitterDecAxis(120, 0.2), in).driftUnknown); // a significant drift is known
+    in.maxRaRatePxPerSec = 0.;
+    Recommendations r = Recommend(JitterDecAxis(120, 0.2), in);
+    EXPECT_TRUE(r.driftUnknown);
+    EXPECT_DOUBLE_EQ(r.driftLimitingExposure, 0.);
+    in.raRateMeasured = true;
+    EXPECT_FALSE(Recommend(JitterDecAxis(120, 0.2), in).driftUnknown);
+}
+
 TEST(GuidingAssistantRecommend, QuietSessionRecommendsMinMoveAndExposureOnly)
 {
     Recommendations r = Recommend(JitterDecAxis(120, 0.2), BaseInputs());
@@ -598,32 +855,31 @@ TEST(GuidingAssistantApply, FailureMessageNamesFailedItemAndWhatWasAlreadySaved)
 }
 
 // ---------------------------------------------------------------------------
-// Non-finite guards: the drift fit runs against whole-second wall-clock
-// timestamps, so sub-second guide cadence gives several samples with the same
-// time and, until the clock ticks, a 0/0 fit. Nothing may come out as NaN/inf
-// (it would be written into the JSON status and events).
+// Non-finite guards: samples that all share one time give a 0/0 drift fit.
+// Nothing may come out as NaN/inf (it would be written into the JSON status
+// and events).
 // ---------------------------------------------------------------------------
 
-TEST(GuidingAssistantFinite, DecDriftIsZeroWhileAllSamplesShareOneSecond)
+TEST(GuidingAssistantFinite, DecDriftIsZeroWhileAllSamplesShareOneTime)
 {
     Accumulator acc;
     acc.Reset(0.5);
     for (int i = 0; i < 3; i++)
     {
         Sample s = MakeSample(i, 0.25, 0.1 * i, 0.2 * i);
-        s.wallSecs = 1000; // all inside the same wall-clock second
+        s.time = 7.0;
         acc.AddSample(s);
     }
     ASSERT_EQ(acc.Count(), 3u);
     EXPECT_TRUE(std::isfinite(acc.DecDriftPxPerMin()));
     EXPECT_DOUBLE_EQ(acc.DecDriftPxPerMin(), 0.0);
-    EXPECT_TRUE(std::isfinite(PolarAlignErrorArcmin(acc.DecDriftPxPerMin(), 1.5, false, 0.0)));
+    EXPECT_TRUE(std::isfinite(PolarAlignErrorArcmin(acc.DecDriftPxPerMin(), 1.5)));
 }
 
 TEST(GuidingAssistantFinite, PolarAlignErrorIsZeroForNonFiniteInput)
 {
-    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(std::nan(""), 1.5, false, 0.0), 0.0);
-    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(1.0, std::numeric_limits<double>::infinity(), false, 0.0), 0.0);
+    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(std::nan(""), 1.5), 0.0);
+    EXPECT_DOUBLE_EQ(PolarAlignErrorArcmin(1.0, std::numeric_limits<double>::infinity()), 0.0);
 }
 
 TEST(GuidingAssistantFinite, MinMoveStaysFiniteWithZeroTimeSpread)

@@ -81,8 +81,9 @@ struct GADetails
 
 static const int GA_MAX_HISTORY = 3;
 
-// A guide step as an unguided GA sample, in mount-axis coordinates
-static ga_math::Sample MakeGASample(const GuideStepInfo& info)
+// A guide step as an unguided GA sample, in mount-axis coordinates. sampleSecs is the run's monotonic time: not
+// info.time, a wxStopWatch, which reads the wall clock and jumps with a step of it (#344)
+static ga_math::Sample MakeGASample(const GuideStepInfo& info, double sampleSecs)
 {
     double ra = info.mountOffset.X;
     double dec = info.mountOffset.Y;
@@ -96,19 +97,16 @@ static ga_math::Sample MakeGASample(const GuideStepInfo& info)
     ga_math::Sample s;
     s.ra = ra;
     s.dec = dec;
-    s.time = info.time;
-    s.wallSecs = wxGetCurrentTime();
+    s.time = sampleSecs;
     s.snr = info.starSNR;
     s.mass = info.starMass;
     return s;
 }
 
-// Running polar alignment error estimate from the linear-fit dec drift rate
-static double GAPolarAlignError(const ga_math::Accumulator& stats, bool *decKnown)
+// Running polar alignment error estimate from the linear-fit dec drift rate, a lower bound
+static double GAPolarAlignError(const ga_math::Accumulator& stats)
 {
-    double declination = pPointingSource ? pPointingSource->GetDeclinationRadians() : UNKNOWN_DECLINATION;
-    *decKnown = declination != UNKNOWN_DECLINATION;
-    return ga_math::PolarAlignErrorArcmin(stats.DecDriftPxPerMin(), pFrame->GetCameraPixelScale(), *decKnown, declination);
+    return ga_math::PolarAlignErrorArcmin(stats.DecDriftPxPerMin(), pFrame->GetCameraPixelScale());
 }
 
 static wxString FormatResultCell(double pxVal, double asVal, const wxString& units1, const wxString& units2,
@@ -118,7 +116,8 @@ static wxString FormatResultCell(double pxVal, double asVal, const wxString& uni
 }
 
 // The live measurement as the dialog displays it (and logs it / saves it in the GA history).
-// The star-motion fields are only filled once there are at least 2 samples.
+// The star-motion fields are only filled once there are at least 2 samples; DriftLimitingExposure is not, it needs the
+// recommended min-move (FormatDriftLimitingExposure).
 static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& startStr, wxLongLong_t elapsedMs, GADetails *d)
 {
     wxString SEC(_("s"));
@@ -150,8 +149,7 @@ static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& s
         double combined = stats.TotalHighFreqRms();
         double maxRateRA = stats.MaxRaRatePxPerSec();
         double decDriftPerMin = stats.DecDriftPxPerMin();
-        bool decKnown;
-        double alignmentError = GAPolarAlignError(stats, &decKnown);
+        double alignmentError = GAPolarAlignError(stats);
 
         d->RA_HPF_RMS = FormatResultCell(rarms, rarms * pxscale, PX, ARCSEC);
         d->Dec_HPF_RMS = FormatResultCell(decrms, decrms * pxscale, PX, ARCSEC);
@@ -163,17 +161,17 @@ static void FormatGAResults(const ga_math::Accumulator& stats, const wxString& s
         double raDriftRate = stats.RaDriftPxPerMin(elapsedSecs);
         d->RADriftRate = FormatResultCell(raDriftRate, raDriftRate * pxscale, PXPERMIN, ARCSECPERMIN);
         d->RAMaxDriftRate = FormatResultCell(maxRateRA, maxRateRA * pxscale, PXPERSEC, ARCSECPERSEC);
-        d->DriftLimitingExposure = maxRateRA <= 0.0
-            ? _(" ")
-            : wxString::Format("%6.1f %s ", 1.3 * rarms / maxRateRA, SEC); // Will get revised when min-move is computed
         d->DecDriftRate = FormatResultCell(decDriftPerMin, decDriftPerMin * pxscale, PXPERMIN, ARCSECPERMIN);
-        d->PAError = wxString::Format("%s %.1f %s", decKnown ? "" : "> ", alignmentError, ARCMIN);
+        d->PAError = wxString::Format(">= %.1f %s", alignmentError, ARCMIN);
     }
 }
 
-static wxString FormatRefinedDriftLimitingExposure(const ga_math::Recommendations& recs)
+static wxString FormatDriftLimitingExposure(const ga_math::Recommendations& recs)
 {
-    return recs.driftLimitingExposure <= 0.0 ? _(" ") : wxString::Format("%6.1f %s ", recs.driftLimitingExposure, _("s"));
+    if (recs.driftUnknown)
+        return _("run too short to tell");
+    return recs.driftLimitingExposure <= 0.0 ? _("not limited by drift")
+                                             : wxString::Format("%6.1f %s ", recs.driftLimitingExposure, _("s"));
 }
 
 // Dump the raw statistics to the debug and guide logs
@@ -241,10 +239,10 @@ static ga_math::Recommendations ComputeGARecommendations(const ga_math::Accumula
     in.smartDefaultDecMinMove =
         GuideAlgorithm::SmartDefaultMinMove(pFrame->GetFocalLength(), pCamera->GetCameraPixelSize(), pCamera->GetBinning());
     in.raHighFreqRms = stats.RaHighFreqRms();
-    in.maxRaRatePxPerSec = stats.MaxRaRatePxPerSec();
+    in.maxRaRatePxPerSec = stats.MaxRaRateSignificant() ? stats.MaxRaRatePxPerSec() : 0.;
+    in.raRateMeasured = stats.MaxRaRateMeasured();
     in.decDriftPxPerMin = stats.DecDriftPxPerMin();
-    bool decKnown;
-    in.polarAlignErrorArcmin = GAPolarAlignError(stats, &decKnown);
+    in.polarAlignErrorArcmin = GAPolarAlignError(stats);
     in.avgSnr = stats.AvgSnr();
     in.starHfd = pFrame->pGuider->PrimaryStar().HFD;
     in.currBinning = pCamera->GetBinning();
@@ -300,9 +298,12 @@ static std::vector<GARecommendation> BuildGARecommendations(const ga_math::Recom
 
     // Always make a recommendation on exposure times
     if (!pMount->HasHPEncoders())
-        recs.push_back(
-            { "Exp",
-              wxString::Format(_("Use exposure times in the range of %.1fs to %.1fs"), r.exposure.min, r.exposure.max) });
+    {
+        wxString msg = wxString::Format(_("Use exposure times in the range of %.1fs to %.1fs"), r.exposure.min, r.exposure.max);
+        if (r.driftLimitingExposure <= 0. && !r.driftUnknown)
+            msg += _(" (not limited by drift)");
+        recs.push_back({ "Exp", msg });
+    }
     else
         recs.push_back(
             { "Exp",
@@ -603,7 +604,6 @@ struct HeadlessGA
     bool hasFinalSnapshot = false;
     double finalPixelScale = 0.;
     double finalPaErrorArcmin = 0.;
-    bool finalPaLowerBound = false;
 
     ga_math::SessionStamp session; // profile and gear the run was measured with
 };
@@ -643,9 +643,7 @@ static void HeadlessGACallAfter(F fn)
 static void HeadlessGASnapshot()
 {
     s_ga.finalPixelScale = pFrame->GetCameraPixelScale();
-    bool decKnown = false;
-    s_ga.finalPaErrorArcmin = s_ga.stats.Count() > 1 ? GAPolarAlignError(s_ga.stats, &decKnown) : 0.;
-    s_ga.finalPaLowerBound = !decKnown;
+    s_ga.finalPaErrorArcmin = s_ga.stats.Count() > 1 ? GAPolarAlignError(s_ga.stats) : 0.;
     s_ga.hasFinalSnapshot = true;
 }
 
@@ -691,6 +689,10 @@ static void HeadlessGARestore()
             pSecondaryMount->SetGuidingEnabled(s_ga.saveSecondaryMountEnabled);
 
         s_ga.guideOutputDisabled = false;
+        // The star's drift during the run is not guiding: it would stay in get_guide_history's rms for 100 steps (#354).
+        // Nor are the steps that bring it back to the lock position, so the rms starts when it is there.
+        if (pFrame->pGuideHistory)
+            pFrame->pGuideHistory->ResetRms(std::max(0.5, 3. * s_ga.stats.TotalHighFreqRms()));
         // Guiding goes on with the same star and lock position, the secondary stars found again (#187); when the
         // run ended looping, this may force an auto-find to refresh secondary star data
         pFrame->pGuider->SetMultiStarMode(s_ga.origMultistarMode);
@@ -736,7 +738,7 @@ static void HeadlessGAComplete()
     // Same guide-log output and GA history entry as the dialog, so headless runs show up in "Review previous"
     GADetails d;
     FormatGAResults(s_ga.stats, s_ga.startStr, (wxLongLong_t) (s_ga.elapsedS * 1000.0), &d);
-    d.DriftLimitingExposure = FormatRefinedDriftLimitingExposure(s_ga.recs);
+    d.DriftLimitingExposure = FormatDriftLimitingExposure(s_ga.recs);
     d.BackLashInfo = s_ga.backlashInfo;
     LogGAResults(d);
     LogGARecommendations(s_ga.recList);
@@ -814,8 +816,8 @@ static void HeadlessGAGuideStep(const GuideStepInfo& info)
     s_ga.waitingForGuiding = false;
     if (s_ga.stats.Count() == 0)
         s_ga.sampling.Start();
-    s_ga.stats.AddSample(MakeGASample(info));
-    s_ga.elapsedS = HeadlessGASamplingElapsed();
+    s_ga.elapsedS = s_ga.sampling.ElapsedS();
+    s_ga.stats.AddSample(MakeGASample(info, s_ga.elapsedS));
 
     EvtServer.NotifyGuidingAssistantProgress();
 
@@ -1085,17 +1087,7 @@ void GuidingAssistant::ApiGetStatus(ApiStatus *st)
         st->raMaxDriftPxSec = FiniteOrZero(stats.MaxRaRatePxPerSec());
         st->snr = FiniteOrZero(stats.AvgSnr());
         st->starMass = FiniteOrZero(stats.AvgMass());
-        if (ended)
-        {
-            st->polarAlignErrorArcmin = FiniteOrZero(s_ga.finalPaErrorArcmin);
-            st->polarAlignErrorIsLowerBound = s_ga.finalPaLowerBound;
-        }
-        else
-        {
-            bool decKnown;
-            st->polarAlignErrorArcmin = FiniteOrZero(GAPolarAlignError(stats, &decKnown));
-            st->polarAlignErrorIsLowerBound = !decKnown;
-        }
+        st->polarAlignErrorArcmin = FiniteOrZero(ended ? s_ga.finalPaErrorArcmin : GAPolarAlignError(stats));
     }
 
     if (s_ga.state == API_MEASURING_BACKLASH)

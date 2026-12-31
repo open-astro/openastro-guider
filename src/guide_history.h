@@ -74,6 +74,7 @@ public:
     {
         DefaultMinLength = 50,
         DefaultMaxLength = 400,
+        MaxStepsBack = 30,
     };
 
     // The minimum length a /graph/minLength value gives: minLength < 1 -> DefaultMinLength.
@@ -99,6 +100,10 @@ public:
     void AppendData(const DitherInfo&);
     // Empty the history and zero the stats.
     void ResetData();
+    // Start the rms and peak over, at a guiding start and after a Guiding Assistant run (#354). The steps and the
+    // counts stay. backWithin over 0: the star is off the lock position, so they start with the first step within that
+    // many px of it, or after MaxStepsBack steps.
+    void ResetRms(double backWithin = 0.);
 
     // Index 0 is the oldest step, size() - 1 the newest.
     const circular_buffer<S_HISTORY>& History() const { return m_history; }
@@ -115,6 +120,8 @@ private:
     WindowedAxisStats m_noDitherDec;
     std::int64_t m_timeBase;
     bool m_ditherStarted;
+    double m_backWithin = 0.; // px; over 0 while ResetRms waits for the star
+    int m_stepsBack = 0; // steps left out for it so far
     int m_raSameSides; // accumulator for the RA osc index
     SummaryStats m_stats;
 };

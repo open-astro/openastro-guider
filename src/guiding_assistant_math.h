@@ -62,14 +62,32 @@ struct Sample
 {
     double ra = 0.; // RA-axis star offset, px
     double dec = 0.; // Dec-axis star offset, px
-    double time = 0.; // guide-step timestamp, seconds (GuideStepInfo::time)
-    long wallSecs = 0; // whole-second wall clock (wxGetCurrentTime()); the drift fits run against it
+    double time = 0.; // seconds on a monotonic clock, from any zero; the drift fits and the rates run against it
     double snr = 0.;
     double mass = 0.;
 };
 
-// Running statistics over the unguided samples: high-pass-filtered RMS
-// (seeing), low-pass-filtered RA rate, peaks, and the Dec drift fit.
+// One axis' random movement from frame to frame, the seeing: how far each
+// sample is from the line between its neighbours. A drift or a slow periodic
+// error does not show in it, and it does not depend on the exposure time the way
+// the high-pass filter used before did, which lost up to 3/4 of it (#354).
+class SeeingRms
+{
+public:
+    void Reset() { *this = SeeingRms(); }
+    void AddSample(double time, double pos);
+    double Rms() const; // 0 until there are three samples in a row
+
+private:
+    double m_time[2] = {};
+    double m_pos[2] = {};
+    int m_held = 0; // samples in a row, up to 2
+    unsigned int m_count = 0;
+    double m_sumSq = 0.;
+};
+
+// Running statistics over the unguided samples: frame-to-frame RMS (seeing),
+// RA rate over a minute, peaks, and the Dec drift fit.
 class Accumulator
 {
 public:
@@ -87,42 +105,48 @@ public:
     double DecPeak() const; // largest sample-to-sample Dec move
     double RaPeakToPeak() const; // of the low-pass-filtered RA
     double RaDriftPxPerMin(double elapsedSecs) const; // net RA displacement rate
-    double MaxRaRatePxPerSec() const; // fastest low-pass-filtered RA rate
-    double DecDriftPxPerMin() const; // linear-fit Dec drift, 0 until the samples span 2 wall-clock seconds
+    double MaxRaRatePxPerSec() const; // fastest RA rate: the steepest line through a minute of samples
+    bool MaxRaRateSignificant() const; // that rate is more than the seeing alone gives
+    bool MaxRaRateMeasured() const; // the rate is over enough of a minute to say that there is no drift
+    double DecDriftPxPerMin() const; // linear-fit Dec drift, 0 until the samples span some time
     double AvgSnr() const;
     double AvgMass() const;
     const AxisStats& DecAxis() const { return m_decAxisStats; }
 
 private:
     // DescriptiveStats getters are non-const
-    mutable DescriptiveStats m_hpfRAStats;
     mutable DescriptiveStats m_lpfRAStats;
-    mutable DescriptiveStats m_hpfDecStats;
+    SeeingRms m_raSeeing;
+    SeeingRms m_decSeeing;
     AxisStats m_decAxisStats;
     AxisStats m_raAxisStats;
-    HighPassFilter m_raHPF;
+    WindowedAxisStats m_raWindow; // the last minute of RA, no gap in it
     LowPassFilter m_raLPF;
-    HighPassFilter m_decHPF;
-    long m_axisTimebase;
+    double m_startTime;
     double m_startRa;
     double m_lastRa;
     double m_lastTime;
+    // the steepest line, and the longest stretch it is taken over until there is a full minute
+    static constexpr double RATE_WINDOW = 60.; // seconds
+    static constexpr double FULL_RATE_WINDOW = 0.8 * RATE_WINDOW; // from here on a stretch counts as a full one
     double m_maxRateRA;
+    double m_maxRateSpan;
+    unsigned int m_maxRateCount;
     double m_sumSNR;
     double m_sumMass;
 };
 
-// Polar alignment error (arc-min) from the Dec drift rate (Barrett,
-// http://celestialwonders.com/articles/polaralignment/PolarAlignmentAccuracy.pdf).
-// With an unknown declination, dec 0 is assumed and the result is a lower bound. Non-finite results are 0.
-double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale, bool decKnown, double decRadians);
+// Polar alignment error (arc-min) from the Dec drift rate. The drift does not depend on the declination (#345; Barrett's
+// formula, used before, divided by cos(dec)). It is a lower bound: one run sees the part of the error that shows at the
+// hour angle it was made at. Non-finite results are 0.
+double PolarAlignErrorArcmin(double decDriftPxPerMin, double pxScale);
 
 struct MinMoveInputs
 {
     double pxScale = 0.;
     bool multiStar = false; // multi-star guiding was on when the run started
     bool hpEncoders = false;
-    double smartDefaultDecMinMove = 0.; // fallback when the measurement is not credible
+    double smartDefaultDecMinMove = 0.; // fallback when there is no measurement
 };
 
 struct MinMoveRecs
@@ -130,11 +154,12 @@ struct MinMoveRecs
     double ra = 0.;
     double dec = 0.;
     bool seeingBased = false; // false = fell back to the smart default
-    double seeingEstimatePx = 0.; // best drift-corrected Dec RMS
+    double seeingEstimatePx = 0.; // best drift-corrected Dec RMS, 0 without one
 };
 
 // Seeing-based min-move from the drift-corrected Dec scatter; long runs use
-// the quietest overlapping 2-minute window.
+// the quietest overlapping 2-minute window. A window does not span a gap of
+// over 30 s in the samples. At most 1.25 arc-sec.
 MinMoveRecs ComputeMinMoveRecs(const AxisStats& decAxis, const MinMoveInputs& in);
 
 struct ExposureRange
@@ -143,6 +168,7 @@ struct ExposureRange
     double max = 0.;
 };
 
+// maxRaRatePxPerSec 0: no significant drift, so it does not limit the exposure
 ExposureRange RecommendExposure(double raHighFreqRms, double maxRaRatePxPerSec, bool hpEncoders);
 
 // Exposure that keeps the fastest RA drift below the RA min-move (0 = n/a)
@@ -231,7 +257,8 @@ struct RecommendationInputs
     bool multiStar = false;
     double smartDefaultDecMinMove = 0.;
     double raHighFreqRms = 0.;
-    double maxRaRatePxPerSec = 0.;
+    double maxRaRatePxPerSec = 0.; // 0 when it is not significant
+    bool raRateMeasured = true; // false: the run was too short to rule a drift out
     double decDriftPxPerMin = 0.;
     double polarAlignErrorArcmin = 0.;
     double avgSnr = 0.;
@@ -252,7 +279,8 @@ struct Recommendations
 {
     MinMoveRecs minMove = {};
     ExposureRange exposure = {};
-    double driftLimitingExposure = 0.;
+    double driftLimitingExposure = 0.; // 0: not limited by drift, or not known
+    bool driftUnknown = false; // no significant drift, in a run too short to rule one out
     bool recommendBinning = false;
     int binning = 0;
     bool recalibrate = false;

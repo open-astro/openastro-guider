@@ -1,12 +1,11 @@
-// FROZEN COPY, DO NOT EDIT: the legacy twin of GuiderMultiStar's frame rejection and refine step
-// (#142).
+// FROZEN COPY, DO NOT EDIT: the legacy twin of GuiderMultiStar's frame rejection (#142). Its
+// RefineOffset was here too, until #343 replaced the refine step on purpose.
 //
 // Source: src/guider_multistar.cpp at origin/main 7755af25 (blob b93eeaf0), last changed by the
 // #231 work that put MassChecker and DistanceChecker on monotonic_timers::ClockMs. Line ranges
 // copied, LF as in the source, nothing changed:
 //   53-181   class MassChecker
 //   605-708  struct DistanceChecker
-//   717-925  AppendStarUse, GuiderMultiStar::RefineOffset
 //
 // Check it against the source with
 //   bash tests/guiding/legacy/check_twin.sh
@@ -27,11 +26,6 @@ static Guider s_guider;
 static TwinFrame s_frame { &s_guider };
 TwinFrame *pFrame = &s_frame;
 bool PhdController::settling = false;
-static TwinMount s_mount;
-TwinMount *pMount = &s_mount;
-static TwinCamera s_camera;
-TwinCamera *pCamera = &s_camera;
-FindHook g_find;
 
 // BEGIN COPY
 class MassChecker
@@ -267,215 +261,6 @@ struct DistanceChecker
         }
     }
 };
-// Private method to build compact logging string for how secondary stars were used
-static void AppendStarUse(wxString& secondaryInfo, int starNum, double dX, double dY, double weight, const wxString& flag)
-{
-    secondaryInfo += wxString::Format("[#%d %0.2f,%0.2f,%0.2f,%s] ", starNum, dX, dY, weight, flag);
-}
-
-// Use secondary stars to refine Offset value if appropriate.  Return of true means offset has been adjusted
-bool GuiderMultiStar::RefineOffset(const usImage *pImage, GuiderOffset *pOffset)
-{
-    double primaryDistance;
-    double secondaryDistance;
-    double primarySigma = 0;
-    bool averaged = false;
-    int validStars = 0;
-    GuiderOffset origOffset = *pOffset;
-    m_starsUsed = 1;
-    bool erasures = false;
-    bool refined = false;
-
-    // Primary star is in position 0 of the list
-    try
-    {
-        if (IsGuiding() && m_guideStars.size() > 1 && pMount->GetGuidingEnabled() && !PhdController::IsSettling())
-        {
-            double sumWeights = 1;
-            double sumX = origOffset.cameraOfs.X;
-            double sumY = origOffset.cameraOfs.Y;
-            primaryDistance = hypot(sumX, sumY);
-
-            m_primaryDistStats->AddValue(primaryDistance);
-
-#define Iter_Inx(p) (p - m_guideStars.begin())
-
-            if (m_primaryDistStats->GetCount() > 5)
-            {
-                primarySigma = m_primaryDistStats->GetSigma();
-                if (!m_stabilizing && primaryDistance > m_stabilitySigmaX * primarySigma)
-                {
-                    m_stabilizing = true;
-                    Debug.Write("MultiStar: large primary error, entering stabilization period\n");
-                }
-                else if (m_stabilizing)
-                {
-                    if (primaryDistance <= 2 * primarySigma)
-                    {
-                        m_stabilizing = false;
-                        Debug.Write("MultiStar: exiting stabilization period\n");
-                        if (m_lockPositionMoved)
-                        {
-                            m_lockPositionMoved = false;
-                            Debug.Write("MultiStar: updating star positions after lock position change\n");
-                            for (auto pGS = m_guideStars.begin() + 1; pGS != m_guideStars.end();)
-                            {
-                                PHD_Point expectedLoc = m_primaryStar + pGS->offsetFromPrimary;
-                                bool found;
-                                if (IsValidSecondaryStarPosition(expectedLoc))
-                                    found = pGS->Find(pImage, m_searchRegion, expectedLoc.X, expectedLoc.Y,
-                                                      pFrame->GetStarFindMode(), GetMinStarHFD(), GetMaxStarHFD(),
-                                                      pCamera->GetSaturationADU(), Star::FIND_LOGGING_VERBOSE);
-                                else
-                                    found = pGS->Find(pImage, m_searchRegion, pGS->X, pGS->Y, pFrame->GetStarFindMode(),
-                                                      GetMinStarHFD(), GetMaxStarHFD(), pCamera->GetSaturationADU(),
-                                                      Star::FIND_LOGGING_VERBOSE);
-                                if (found)
-                                {
-                                    pGS->referencePoint.X = pGS->X;
-                                    pGS->referencePoint.Y = pGS->Y;
-                                    pGS->wasLost = false;
-                                    ++pGS;
-                                }
-                                else
-                                {
-                                    // Don't need to update reference point, lost star will continue to use the
-                                    // offsetFromPrimary location for possible recovery
-                                    pGS->wasLost = true;
-                                    ++pGS;
-                                }
-                            }
-                            return false; // All the secondary stars reference points reflect current positions
-                        }
-                    }
-                }
-            }
-            else
-                m_stabilizing = true; // get some data for primary star movement
-
-            if (!m_stabilizing && m_guideStars.size() > 1 && (sumX != 0 || sumY != 0))
-            {
-                wxString secondaryInfo = "MultiStar: ";
-                for (auto pGS = m_guideStars.begin() + 1; pGS != m_guideStars.end();)
-                {
-                    if (m_starsUsed >= m_maxStars || m_guideStars.size() == 1)
-                        break;
-                    bool found = false;
-                    if (pGS->wasLost)
-                    {
-                        // Look for it based on its original offset from the primary star
-                        PHD_Point expectedLoc = m_primaryStar + pGS->offsetFromPrimary;
-                        found = pGS->Find(pImage, m_searchRegion, expectedLoc.X, expectedLoc.Y, pFrame->GetStarFindMode(),
-                                          GetMinStarHFD(), GetMaxStarHFD(), pCamera->GetSaturationADU(),
-                                          Star::FIND_LOGGING_MINIMAL);
-                    }
-                    else
-                        // Look for it where we last found it
-                        found = pGS->Find(pImage, m_searchRegion, pGS->X, pGS->Y, pFrame->GetStarFindMode(), GetMinStarHFD(),
-                                          GetMaxStarHFD(), pCamera->GetSaturationADU(), Star::FIND_LOGGING_MINIMAL);
-                    if (found)
-                    {
-                        double dX = pGS->X - pGS->referencePoint.X;
-                        double dY = pGS->Y - pGS->referencePoint.Y;
-
-                        pGS->wasLost = false;
-                        m_starsUsed++;
-
-                        if (dX != 0. || dY != 0.)
-                        {
-                            // Handle zero-counting - suspect results of exactly zero movement
-                            if (dX == 0. || dY == 0.)
-                                ++pGS->zeroCount;
-                            else if (pGS->zeroCount > 0)
-                                --pGS->zeroCount;
-
-                            if (pGS->zeroCount == 5)
-                            {
-                                AppendStarUse(secondaryInfo, Iter_Inx(pGS), 0, 0, 0, "DZ");
-                                pGS = m_guideStars.erase(pGS);
-                                erasures = true;
-                                continue;
-                            }
-
-                            // Handle suspicious excursions - counted as "misses"
-                            secondaryDistance = hypot(dX, dY);
-                            if (secondaryDistance > 2.5 * primarySigma)
-                            {
-                                if (++pGS->missCount > 10)
-                                {
-                                    // Reset the reference point to wherever it is now
-                                    pGS->referencePoint.X = pGS->X;
-                                    pGS->referencePoint.Y = pGS->Y;
-                                    pGS->missCount = 0;
-                                    AppendStarUse(secondaryInfo, Iter_Inx(pGS), dX, dY, 0, "R");
-                                }
-                                else
-                                    AppendStarUse(secondaryInfo, Iter_Inx(pGS), dX, dY, 0,
-                                                  "M" + std::to_string(pGS->missCount));
-                                ++pGS;
-                                continue;
-                            }
-                            else if (pGS->missCount > 0)
-                            {
-                                --pGS->missCount;
-                            }
-
-                            // At this point we have usable data from the secondary star
-                            double wt = (pGS->SNR / m_primaryStar.SNR);
-                            sumX += wt * dX;
-                            sumY += wt * dY;
-                            sumWeights += wt;
-                            averaged = true;
-                            validStars++;
-
-                            AppendStarUse(secondaryInfo, Iter_Inx(pGS), dX, dY, wt, "U");
-                        }
-                        else // exactly zero on both axes, probably a hot pixel, drop it
-                        {
-                            AppendStarUse(secondaryInfo, Iter_Inx(pGS), 0, 0, 0, "DZ");
-                            pGS = m_guideStars.erase(pGS);
-                            erasures = true;
-                        }
-                    }
-                    else
-                    {
-                        // star not found in its search region
-                        AppendStarUse(secondaryInfo, Iter_Inx(pGS), 0, 0, 0, "L");
-                        pGS->wasLost = true;
-                    }
-                    if (!erasures)
-                        ++pGS;
-                    else
-                        erasures = false;
-                } // End of looping through secondary stars
-                Debug.Write(secondaryInfo + "\n");
-
-                if (averaged)
-                {
-                    sumX = sumX / sumWeights;
-                    sumY = sumY / sumWeights;
-                    if (hypot(sumX, sumY) < primaryDistance) // Apply average only if its smaller than single-star delta
-                    {
-                        pOffset->cameraOfs.X = sumX;
-                        pOffset->cameraOfs.Y = sumY;
-                        refined = true;
-                    }
-                    Debug.Write(wxString::Format("%s, %d included, MultiStar: {%0.2f, %0.2f}, one-star: {%0.2f, %0.2f}\n",
-                                                 refined ? "refined" : "single-star", validStars, sumX, sumY,
-                                                 origOffset.cameraOfs.X, origOffset.cameraOfs.Y));
-                }
-            }
-        }
-    }
-    catch (const wxString& msg)
-    {
-        Debug.Write(wxString::Format("MultiStar fault: exception at %d, %s, reverting to single-star mode\n", __LINE__, msg));
-        m_multiStarMode = false;
-    }
-
-    return refined;
-#undef Iter_Inx
-}
 // END COPY
 
 } // namespace legacy

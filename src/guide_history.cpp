@@ -73,11 +73,22 @@ void GuideHistory::ResetData()
     m_noDitherRA.ClearAll();
     m_raSameSides = 0;
     m_ditherStarted = false;
+    m_backWithin = 0.;
     UpdateStats(0, nullptr);
     // after UpdateStats, which sets the peaks from the (now empty) windowed stats
     m_stats.ra_peak = m_stats.dec_peak = 0.0;
     m_stats.star_lost_cnt = 0;
     m_stats.ra_limit_cnt = m_stats.dec_limit_cnt = 0;
+}
+
+void GuideHistory::ResetRms(double backWithin)
+{
+    m_backWithin = backWithin;
+    m_stepsBack = 0;
+    m_noDitherDec.ClearAll();
+    m_noDitherRA.ClearAll();
+    m_stats.rms_ra = m_stats.rms_dec = m_stats.rms_tot = 0.0;
+    m_stats.ra_peak = m_stats.dec_peak = 0.0;
 }
 
 void GuideHistory::UpdateStats(unsigned int nr, const S_HISTORY *cur)
@@ -129,9 +140,12 @@ void GuideHistory::AppendData(const S_HISTORY& step, bool settling)
 
     m_history.push_front(step);
 
+    if (m_backWithin > 0. && (std::hypot(step.ra, step.dec) <= m_backWithin || ++m_stepsBack > MaxStepsBack))
+        m_backWithin = 0.;
+
     if (m_ditherStarted)
         m_ditherStarted = false;
-    else if (!settling)
+    else if (!settling && m_backWithin <= 0.)
     {
         // DeltaT only feeds the linear-fit sums, which nothing here reports
         double dt = (double) (step.timestamp - m_timeBase);
