@@ -71,7 +71,13 @@ enum Hyperparameters
 class GaussianProcessGuider
 {
 public:
-    typedef std::chrono::steady_clock clock;
+    // The steady clock, unless a test sets one of its own (#353)
+    struct clock
+    {
+        typedef std::chrono::steady_clock::time_point time_point;
+        static time_point now() { return test_now ? test_now() : std::chrono::steady_clock::now(); }
+        inline static time_point (*test_now)() = nullptr;
+    };
 
     struct data_point
     {
@@ -158,6 +164,11 @@ private:
      * Stores a zero as blind "measurement" with high variance.
      */
     void HandleDarkGuiding();
+
+    /**
+     * Starts the model over, with the period it found, when no data came for a long time.
+     */
+    void ResetAfterGap();
 
     /**
      * Stores the control value.

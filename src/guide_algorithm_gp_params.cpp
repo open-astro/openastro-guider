@@ -18,3 +18,8 @@ std::vector<double> GPHyperparametersWithPeriodLength(std::vector<double> curren
     }
     return current;
 }
+
+double GearTimeOfLockMove(double lockMoveX, double raRate)
+{
+    return -lockMoveX / raRate;
+}
