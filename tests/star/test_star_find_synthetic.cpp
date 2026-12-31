@@ -406,7 +406,32 @@ TEST(StarFindSynthetic, TwelveBitDataScaledToSixteenBitsIsSaturatedWhenClipped)
 TEST(StarFindSynthetic, PeakModeNeverReportsSaturation)
 {
     // the documented limitation in star_find_core.h: a change here is a deliberate one
-    Output o = Find(StarFrame(100.3, 80.6, 1.5, 200000, 10, 1), 100, 81, 0.0, 99.0, 0, Mode::Peak);
+    std::vector<unsigned short> px = StarFrame(100.3, 80.6, 1.5, 200000, 10, 1);
+    Output o = Find(px, 100, 81, 0.0, 99.0, 0, Mode::Peak);
+    EXPECT_TRUE(o.found);
+    EXPECT_RESULT(o, Result::Ok);
+
+    // nor with the pixels from before the dark (#355), whatever is in the image's first pixel
+    std::vector<unsigned short> raw = px;
+    raw[0] = 65535;
+    StarImage im = View(px, W, H);
+    im.raw = raw.data();
+    for (unsigned short maxADU : { 0, 65535 })
+        EXPECT_RESULT(FindStar(im, 100, 81, 15, Mode::Peak, 0.0, 99.0, maxADU), Result::Ok) << maxADU;
+}
+
+TEST(StarFindSynthetic, FirstPixelOfTheImageDoesNotSaturateAStarOfTwoPixels)
+{
+    // Dark subtraction left two pixels above zero in the search region, so there is no third brightest one (#355)
+    std::vector<unsigned short> px((size_t) W * H, 0), raw((size_t) W * H, 500);
+    px[(size_t) 80 * W + 100] = 3000;
+    px[(size_t) 80 * W + 101] = 2000;
+    raw[(size_t) 80 * W + 100] = 3500;
+    raw[(size_t) 80 * W + 101] = 2500;
+    raw[0] = 65535;
+    StarImage im = View(px, W, H);
+    im.raw = raw.data();
+    Output o = FindStar(im, 100, 80, 15, Mode::Centroid, 0.0, 99.0, 65535);
     EXPECT_TRUE(o.found);
     EXPECT_RESULT(o, Result::Ok);
 }
