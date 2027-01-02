@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.1] - 2027-01-02
+
 ### Changed
 - A Dec backlash measurement that its own trial pulse does not confirm, or that is too uncertain to use, is now reported as `backlash_result` `aborted`, with no value and no recommended compensation. Until now it was reported as valid (#350).
 - The guide log's rotator position is the rotator's mechanical angle when its driver has one (#346).
@@ -40,6 +42,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setting the computer's clock no longer freezes guiding or drops the camera (#369). The wait for a guide pulse, the camera's capture timeout, the time a move took and the time since guiding started were read from the wall clock. Set back during a pulse, guiding stood still for as long as the step and could not be stopped; set forward during an exposure, a good camera timed out and was reconnected. The timers stood still too: after a step back, a mount or camera that had failed to connect was not tried again, and `systemctl stop` had no effect until systemd killed the guider. All of these now use a steady clock, as other timers do since #226. PHD2 has the same code.
 - A full pause at the end of a capture no longer leaves the guider stuck (#370). `set_paused` with `full` makes the guider drop the frames that come, also the last one of a capture: the one `capture_single_frame` asked for, or the one that was exposing at `stop_capture`. That capture never ended: the state stayed "Looping" or "Guiding", no later one started, and only a restart helped. The last frame is now used, and `SingleFrameComplete` or `LoopingExposuresStopped` is sent, as with the other pause. A last frame that fails or is cut short by the stop no longer ends the pause. PHD2 has the same code.
 - A guide camera that drops out during a polar alignment is reconnected during it (#371). The background reconnect waited until the polar-alignment session ended, and `set_connected` is refused during one, so every picture failed until then. The mount and the rotator still wait for the end of the session.
+
+### Commit References
+
+- `f9334481` - Do not take another program's region at bin 1 for the full frame (#347)
+- `f5326419` - Find short stalls of long guide pulses too (#350)
+- `47297cde` - Keep a later short stall out of the Dec backlash (#350)
+- `54416091` - Wrap three lines the way clang-format 18 wants them
+- `24b6203d` - Do not take bin 4's region for bin 3's full frame (#347)
+- `d497a906` - Address the review: axis angle alert, slower South, old rotator drivers
+- `f7cec0d2` - Correct what a camera drop in a PA session means for ARA (#371)
+- `53300ada` - Allow for compiler rounding in the calibration parity test
+- `6a797d1a` - Reconnect the camera during a polar-alignment session (#371)
+- `059e0596` - End a capture whose last frame comes in a full pause (#370)
+- `dde6731b` - Time waits, durations and timers by the steady clock (#369)
+- `023bdb84` - Correct the notes on the transforms and set_rotator_reversed (#348, #357)
+- `7af15f3b` - Do not reject a backlash result for a small North/South rate difference (#350)
+- `59ae135f` - Keep random dithers near where they started (#358)
+- `e15910e1` - Time the comet lock by the steady clock, report dithers as made (#358)
+- `7c9346bf` - Refuse an RA backlash over half the East leg in the calibration fit (#349)
+- `c439895a` - End an exposure in the guide log when its camera goes away (#341)
+- `f1ba6ecf` - Do not judge the corner pixel's saturation in Peak mode (#355)
+- `bbbe9828` - Do not judge saturation by the image's first pixel (#355)
+- `854cab3c` - Address the third review: Dec rate square to RA, and smaller points
+- `661f5a77` - Address the second review: dead Dec axis, trial status, rotator reversed
+- `85471d7a` - Describe the rotator changes in the API contract
+- `f3178fad` - Keep the calibration on small moves of a reversed rotator
+- `72385052` - Send only a refused calibration pulse again (#349)
+- `4a11768c` - Report a failed first frame after a camera reconnect as failed (#340)
+- `bcfc964f` - Make two gear lane steps wait for an earlier ConfigurationChange (test only)
+- `b093a8f2` - Leave imaging gear that is not connected alone (#341)
+- `99f9757c` - Keep a guide star that gets brighter as cloud clears (#342)
+- `caeacdd2` - Flag saturated stars with darks, and no star in clipped empty sky (#355)
+- `f6a86f08` - Keep Predictive PEC's worm period in a long session (#353)
+- `5abb6e4a` - Keep the main star in charge of multi-star guiding (#343)
+- `9bef63e5` - Address review: unknown frame size after a binning change, one sidereal rate
+- `a33073fb` - Add the guider audit fixes to the changelog
+- `92764820` - Take star drift, lost frames and failed pulses out of calibration
+- `a031da35` - Keep defect map thresholds above the noise
+- `1cb4a213` - Keep defect map pixels that have the same brightness
+- `7986ac8d` - Allow a millisecond of move time for a guide step with no pulse
+- `80bae866` - Fix binning of odd sizes and JSON pictures of square sensors
+- `c72c2dff` - Send the full frame to an Alpaca camera after a subframe
+- `b713449c` - Turn the calibration the right way for an unmirrored guide view
+- `588bd2b8` - Take only a real turn of the rotator for a camera turn
+- `3e8e4b39` - Compensate calibrations made above Dec 60, use one sidereal rate (#357)
+- `0f6b5915` - Take Dec square to RA when a guide offset is split into axes (#348)
+- `c2f3fc17` - Measure the Dec backlash in full and heed the trial pulse
+- `fe0f7c09` - Show the real seeing and RA drift in the Guiding Assistant (#354)
+- `0df9a641` - Report the whole movement of the field with multi-star (#343)
+- `ad9d5db9` - Start the lost-star Guiding Assistant scenario from a stopped guider
+- `a5ca8bb7` - Report the same polar error at every declination (#345)
+- `06c4702c` - Cap the min-move advice instead of dropping it in bad seeing (#352)
+- `26154b96` - End a Guiding Assistant run that lost the star for a minute (#344)
 
 ## [3.2.0] - 2026-12-29
 
